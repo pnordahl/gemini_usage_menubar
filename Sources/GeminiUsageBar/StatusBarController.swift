@@ -25,18 +25,21 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
     
     private func setupPopover() {
-        popover.contentSize = NSSize(width: 380, height: 480)
         popover.behavior = .transient
         popover.animates = true
         
         let contentView = PopoverContentView(store: store)
-        popover.contentViewController = NSHostingController(rootView: contentView)
+        let hostingController = NSHostingController(rootView: contentView)
+        if #available(macOS 13.0, *) {
+            hostingController.sizingOptions = .preferredContentSize
+        }
+        popover.contentViewController = hostingController
     }
     
     private func setupContextMenu() {
         contextMenu.delegate = self
         
-        let titleItem = NSMenuItem(title: "AI Usage Monitor (v\(UpdateChecker.currentVersion))", action: nil, keyEquivalent: "")
+        let titleItem = NSMenuItem(title: "Google AI Monitor (v\(UpdateChecker.currentVersion))", action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         contextMenu.addItem(titleItem)
         
@@ -127,7 +130,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     
     @objc private func aboutClicked() {
         let alert = NSAlert()
-        alert.messageText = "AI Usage Monitor"
+        alert.messageText = "Google AI Monitor"
         alert.informativeText = "Version \(UpdateChecker.currentVersion)\n\nA native macOS menu bar status monitor tracking live usage quotas for Antigravity and Gemini.\n\nDeveloped by Murad Jabir."
         alert.alertStyle = .informational
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
@@ -139,7 +142,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         
         let response = alert.runModal()
         if response == .alertSecondButtonReturn {
-            if let url = URL(string: "https://github.com/muradjabir/gemini_usage_menubar") {
+            if let url = URL(string: "https://github.com/pnordahl/gemini_usage_menubar") {
                 NSWorkspace.shared.open(url)
             }
         }

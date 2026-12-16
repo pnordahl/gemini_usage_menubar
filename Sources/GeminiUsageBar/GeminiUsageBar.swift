@@ -7,7 +7,7 @@ struct GeminiUsageBarApp {
     
     static func main() {
         // Enforce true OS-level single instance via BSD file lock
-        let lockPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("com.muradjabir.GeminiUsageBar.lock")
+        let lockPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("com.pnordahl.GeminiUsageBar.lock")
         lockFileDescriptor = open(lockPath, O_CREAT | O_RDWR, 0o666)
         if lockFileDescriptor < 0 || flock(lockFileDescriptor, LOCK_EX | LOCK_NB) != 0 {
             // Another instance already holds the lock; exit immediately

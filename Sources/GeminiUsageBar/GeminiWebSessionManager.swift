@@ -7,6 +7,16 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
     public static let shared = GeminiWebSessionManager()
     
     private static let usageURL = URL(string: "https://gemini.google.com/usage")!
+    private static let signInURL: URL = {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "accounts.google.com"
+        components.path = "/ServiceLogin"
+        components.queryItems = [
+            URLQueryItem(name: "continue", value: usageURL.absoluteString)
+        ]
+        return components.url!
+    }()
     
     private var signInWindow: NSWindow?
     private var signInWebView: WKWebView?
@@ -56,7 +66,7 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         
-        webView.load(URLRequest(url: Self.usageURL))
+        webView.load(URLRequest(url: Self.signInURL))
     }
     
     public func signOut() async {

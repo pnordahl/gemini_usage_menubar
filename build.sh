@@ -36,7 +36,7 @@ cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
     <key>CFBundleDisplayName</key>
     <string>Gemini Usage Bar</string>
     <key>CFBundleIdentifier</key>
-    <string>com.muradjabir.GeminiUsageBar</string>
+    <string>com.pnordahl.GeminiUsageBar</string>
     <key>CFBundleVersion</key>
     <string>1.0.5</string>
     <key>CFBundleShortVersionString</key>

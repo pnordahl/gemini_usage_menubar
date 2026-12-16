@@ -26,30 +26,27 @@ public struct PopoverContentView: View {
             Divider()
                 .opacity(0.3)
             
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 10) {
-                    providerSection(
-                        header: "ANTIGRAVITY",
-                        status: store.antigravityStatus,
-                        gradient: LinearGradient(
-                            colors: [Color.cyan, Color.purple],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
+            VStack(spacing: 10) {
+                providerSection(
+                    header: "ANTIGRAVITY",
+                    status: store.antigravityStatus,
+                    gradient: LinearGradient(
+                        colors: [Color.cyan, Color.purple],
+                        startPoint: .leading,
+                        endPoint: .trailing
                     )
-                    
-                    providerSection(
-                        header: "GEMINI",
-                        status: store.geminiStatus,
-                        gradient: LinearGradient(
-                            colors: [Color(red: 0.1, green: 0.75, blue: 0.85), Color.blue],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
+                )
+                
+                providerSection(
+                    header: "GEMINI",
+                    status: store.geminiStatus,
+                    gradient: LinearGradient(
+                        colors: [Color(red: 0.1, green: 0.75, blue: 0.85), Color.blue],
+                        startPoint: .leading,
+                        endPoint: .trailing
                     )
-                }
+                )
             }
-            .frame(maxHeight: 380)
             
             Divider()
                 .opacity(0.3)
@@ -58,6 +55,7 @@ public struct PopoverContentView: View {
         }
         .padding(13)
         .frame(width: 380)
+        .fixedSize(horizontal: false, vertical: true)
         .background(.ultraThinMaterial)
     }
     
@@ -315,7 +313,7 @@ public struct PopoverContentView: View {
     private var headerView: some View {
         HStack {
             HStack(spacing: 6) {
-                Text("AI Usage Monitor")
+                Text("Google AI Monitor")
                     .font(.system(size: 13, weight: .bold))
                 Text("v\(UpdateChecker.currentVersion)")
                     .font(.system(size: 9, weight: .semibold))
