@@ -3,8 +3,8 @@ import SwiftUI
 
 public final class MenuBarGaugeRenderer {
     public static func renderGaugeIcon(
-        agyPercent: Double,
-        geminiPercent: Double
+        agyPercent: Double?,
+        geminiPercent: Double?
     ) -> NSImage {
         let width: CGFloat = 46
         let height: CGFloat = 20
@@ -16,38 +16,39 @@ public final class MenuBarGaugeRenderer {
         let yOffset: CGFloat = (height - gaugeDiameter) / 2
         let lineWidth: CGFloat = 1.8
         
-        // Native template stroke colors
         let baseStrokeColor = NSColor.black
-        let trackColor = baseStrokeColor.withAlphaComponent(0.25)
-        let progressColor = baseStrokeColor.withAlphaComponent(0.95)
-        let logoColor = baseStrokeColor.withAlphaComponent(0.95)
         
         // 1. Antigravity Gauge (Left)
+        let agyAvailable = agyPercent != nil
         let agyRect = NSRect(x: 2, y: yOffset, width: gaugeDiameter, height: gaugeDiameter)
         drawCircularGauge(
             in: agyRect,
-            percent: agyPercent,
+            percent: agyPercent ?? 0,
             lineWidth: lineWidth,
-            trackColor: trackColor,
-            progressColor: progressColor
+            trackColor: baseStrokeColor.withAlphaComponent(agyAvailable ? 0.25 : 0.14),
+            progressColor: baseStrokeColor.withAlphaComponent(0.95)
         )
-        // Center Antigravity vector emblem (approx 10x10)
         let agyLogoRect = NSRect(x: 5.2, y: yOffset + 3.0, width: 9.6, height: 10.0)
-        drawAntigravityEmblem(in: agyLogoRect, color: logoColor)
+        drawAntigravityEmblem(
+            in: agyLogoRect,
+            color: baseStrokeColor.withAlphaComponent(agyAvailable ? 0.95 : 0.45)
+        )
         
         // 2. Gemini Gauge (Right)
+        let gemAvailable = geminiPercent != nil
         let gemRect = NSRect(x: 24, y: yOffset, width: gaugeDiameter, height: gaugeDiameter)
         drawCircularGauge(
             in: gemRect,
-            percent: geminiPercent,
+            percent: geminiPercent ?? 0,
             lineWidth: lineWidth,
-            trackColor: trackColor,
-            progressColor: progressColor
+            trackColor: baseStrokeColor.withAlphaComponent(gemAvailable ? 0.25 : 0.14),
+            progressColor: baseStrokeColor.withAlphaComponent(0.95)
         )
-        // Center Gemini sparkle vector logo
-        // Increased from 9x9 to 11.5x11.5 with full-bleed tip curves for prominent visibility
         let gemLogoRect = NSRect(x: 26.25, y: yOffset + 2.25, width: 11.5, height: 11.5)
-        drawGeminiSparkle(in: gemLogoRect, color: logoColor)
+        drawGeminiSparkle(
+            in: gemLogoRect,
+            color: baseStrokeColor.withAlphaComponent(gemAvailable ? 0.95 : 0.45)
+        )
         
         image.unlockFocus()
         image.isTemplate = true
@@ -64,14 +65,12 @@ public final class MenuBarGaugeRenderer {
         let center = NSPoint(x: rect.midX, y: rect.midY)
         let radius = (rect.width - lineWidth) / 2
         
-        // Track Path
         let trackPath = NSBezierPath()
         trackPath.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
         trackPath.lineWidth = lineWidth
         trackColor.setStroke()
         trackPath.stroke()
         
-        // Progress Arc (Starting from 90° top, going clockwise)
         let fraction = min(max(percent / 100.0, 0.0), 1.0)
         if fraction > 0.01 {
             let progressPath = NSBezierPath()
@@ -124,7 +123,6 @@ public final class MenuBarGaugeRenderer {
         let minY = rect.minY
         let maxY = rect.maxY
         
-        // Control point inset factor: 0.15 gives fuller, clearly visible diamond star body
         let insetX = (maxX - minX) * 0.18
         let insetY = (maxY - minY) * 0.18
         

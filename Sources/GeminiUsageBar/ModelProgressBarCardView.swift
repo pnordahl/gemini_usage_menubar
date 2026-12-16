@@ -2,19 +2,19 @@ import SwiftUI
 
 public struct ModelProgressBarCardView: View {
     let title: String
-    let subtitle: String
-    let snapshot: UsageSnapshot
+    let subtitle: String?
+    let buckets: [QuotaBucket]
     let accentGradient: LinearGradient
     
     public init(
         title: String,
-        subtitle: String,
-        snapshot: UsageSnapshot,
+        subtitle: String? = nil,
+        buckets: [QuotaBucket],
         accentGradient: LinearGradient
     ) {
         self.title = title
         self.subtitle = subtitle
-        self.snapshot = snapshot
+        self.buckets = buckets
         self.accentGradient = accentGradient
     }
     
@@ -28,30 +28,34 @@ public struct ModelProgressBarCardView: View {
         }
     }
     
+    private var maxUsedPercent: Double {
+        buckets.map(\.usedPercent).max() ?? 0
+    }
+    
     public var body: some View {
         VStack(spacing: 8) {
-            // Header Row: Model Title & Badge
             HStack(alignment: .center) {
                 HStack(spacing: 6) {
                     Text(title)
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundColor(.primary)
                     
-                    Text(subtitle)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule()
-                                .fill(Color.primary.opacity(0.06))
-                        )
+                    if let subtitle = subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.primary.opacity(0.06))
+                            )
+                    }
                 }
                 
                 Spacer()
                 
-                // Show if currently near limit / exhausted
-                if snapshot.maxExhaustionPercent >= 88 {
+                if maxUsedPercent >= 95 {
                     Text("LIMIT REACHED")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundColor(.red)
@@ -64,23 +68,10 @@ public struct ModelProgressBarCardView: View {
                 }
             }
             
-            // Dual Progress Section: Daily & Weekly simultaneously visible
-            VStack(spacing: 6) {
-                // 1. Daily Usage Row
-                metricRow(
-                    label: "Today",
-                    used: snapshot.dailyUsed,
-                    limit: snapshot.dailyLimit,
-                    percent: snapshot.dailyPercent
-                )
-                
-                // 2. Weekly Usage Row
-                metricRow(
-                    label: "Weekly",
-                    used: snapshot.weeklyUsed,
-                    limit: snapshot.weeklyLimit,
-                    percent: snapshot.weeklyPercent
-                )
+            VStack(spacing: 7) {
+                ForEach(buckets) { bucket in
+                    metricRow(bucket: bucket)
+                }
             }
         }
         .padding(10)
@@ -91,26 +82,29 @@ public struct ModelProgressBarCardView: View {
     }
     
     @ViewBuilder
-    private func metricRow(label: String, used: Double, limit: Double, percent: Double) -> some View {
+    private func metricRow(bucket: QuotaBucket) -> some View {
         VStack(spacing: 3) {
-            HStack {
-                Text(label.uppercased())
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(.secondary)
+            HStack(spacing: 6) {
+                Text(bucket.label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.primary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 
                 Spacer()
                 
-                Text(String(format: "%.0f / %.0f reqs", used, limit))
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundColor(.secondary)
+                if let countdown = bucket.resetCountdownText() {
+                    Text(countdown)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
                 
-                Text(String(format: "%.0f%%", min(percent, 100.0)))
+                Text(String(format: "%.0f%% used", bucket.usedPercent))
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(percent >= 90 ? .red : (percent >= 75 ? .orange : .primary))
-                    .frame(width: 38, alignment: .trailing)
+                    .foregroundColor(bucket.usedPercent >= 90 ? .red : (bucket.usedPercent >= 75 ? .orange : .primary))
+                    .frame(minWidth: 56, alignment: .trailing)
             }
             
-            // Linear Progress Bar
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -118,12 +112,14 @@ public struct ModelProgressBarCardView: View {
                         .frame(height: 5.5)
                     
                     Capsule()
-                        .fill(barGradient(for: percent))
+                        .fill(barGradient(for: bucket.usedPercent))
                         .frame(
-                            width: max(5.5, geo.size.width * CGFloat(min(max(percent / 100.0, 0.0), 1.0))),
+                            width: bucket.usedPercent <= 0.1
+                                ? 0
+                                : max(5.5, geo.size.width * CGFloat(min(max(bucket.usedPercent / 100.0, 0.0), 1.0))),
                             height: 5.5
                         )
-                        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: percent)
+                        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: bucket.usedPercent)
                 }
             }
             .frame(height: 5.5)

@@ -25,7 +25,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
     
     private func setupPopover() {
-        popover.contentSize = NSSize(width: 380, height: 530)
+        popover.contentSize = NSSize(width: 380, height: 480)
         popover.behavior = .transient
         popover.animates = true
         
@@ -36,31 +36,26 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     private func setupContextMenu() {
         contextMenu.delegate = self
         
-        // App title / header
         let titleItem = NSMenuItem(title: "AI Usage Monitor (v\(UpdateChecker.currentVersion))", action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         contextMenu.addItem(titleItem)
         
         contextMenu.addItem(NSMenuItem.separator())
         
-        // Refresh Now
         let refreshItem = NSMenuItem(title: "Refresh Usage Data", action: #selector(refreshClicked), keyEquivalent: "r")
         refreshItem.target = self
         contextMenu.addItem(refreshItem)
         
-        // Check for Updates
         let updateItem = NSMenuItem(title: "Check for Updates...", action: #selector(checkUpdatesClicked), keyEquivalent: "u")
         updateItem.target = self
         contextMenu.addItem(updateItem)
         
-        // About
         let aboutItem = NSMenuItem(title: "About AI Usage Bar...", action: #selector(aboutClicked), keyEquivalent: "")
         aboutItem.target = self
         contextMenu.addItem(aboutItem)
         
         contextMenu.addItem(NSMenuItem.separator())
         
-        // Exit / Quit
         let exitItem = NSMenuItem(title: "Exit", action: #selector(exitClicked), keyEquivalent: "q")
         exitItem.target = self
         contextMenu.addItem(exitItem)
@@ -75,41 +70,23 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
     
     private func bindStore() {
-        Publishers.CombineLatest(
-            Publishers.CombineLatest3(
-                store.$antigravitySnapshot,
-                store.$geminiHydrogenSnapshot,
-                store.$geminiArgonSnapshot
-            ),
-            Publishers.CombineLatest(
-                store.$geminiFlashSnapshot,
-                store.$claudeOpusSnapshot
-            )
-        )
-        .receive(on: RunLoop.main)
-        .sink { [weak self] _ in
-            self?.updateStatusBarItem()
-        }
-        .store(in: &cancellables)
+        Publishers.CombineLatest(store.$antigravityStatus, store.$geminiStatus)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusBarItem()
+            }
+            .store(in: &cancellables)
     }
     
     private func updateStatusBarItem() {
         guard let button = statusItem.button else { return }
         
-        // Left Gauge: Antigravity Agent platform exhaustion
-        let agyPercent = store.antigravitySnapshot.maxExhaustionPercent
-        
-        // Right Gauge: Highest exhausted model across active model tiers
-        let modelPercent = max(
-            store.geminiHydrogenSnapshot.maxExhaustionPercent,
-            store.geminiArgonSnapshot.maxExhaustionPercent,
-            store.geminiFlashSnapshot.maxExhaustionPercent,
-            store.claudeOpusSnapshot.maxExhaustionPercent
-        )
+        let agyPercent = store.antigravityStatus.maxUsedPercent
+        let geminiPercent = store.geminiStatus.maxUsedPercent
         
         let gaugeImage = MenuBarGaugeRenderer.renderGaugeIcon(
             agyPercent: agyPercent,
-            geminiPercent: modelPercent
+            geminiPercent: geminiPercent
         )
         
         button.image = gaugeImage
@@ -131,6 +108,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             if popover.isShown {
                 popover.performClose(sender)
             } else {
+                store.refresh()
                 popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
                 popover.contentViewController?.view.window?.makeKey()
             }
@@ -138,7 +116,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
     
     @objc private func refreshClicked() {
-        store.refresh()
+        store.refresh(force: true)
     }
     
     @objc private func checkUpdatesClicked() {
@@ -150,7 +128,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func aboutClicked() {
         let alert = NSAlert()
         alert.messageText = "AI Usage Monitor"
-        alert.informativeText = "Version \(UpdateChecker.currentVersion)\n\nA native macOS menu bar status monitor tracking daily and weekly usage quotas for Gemini Hydrogen, Gemini Argon, Gemini Flash, Claude Opus, and Antigravity IDE.\n\nDeveloped by Murad Jabir."
+        alert.informativeText = "Version \(UpdateChecker.currentVersion)\n\nA native macOS menu bar status monitor tracking live usage quotas for Antigravity and Gemini.\n\nDeveloped by Murad Jabir."
         alert.alertStyle = .informational
         if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
            let icon = NSImage(contentsOfFile: iconPath) {

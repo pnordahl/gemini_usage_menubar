@@ -4,29 +4,48 @@ import ServiceManagement
 
 @MainActor
 public final class UsageStore: ObservableObject {
-    @Published public var antigravitySnapshot: UsageSnapshot = .mockAntigravity
-    @Published public var geminiHydrogenSnapshot: UsageSnapshot = .mockGeminiHydrogen
-    @Published public var geminiArgonSnapshot: UsageSnapshot = .mockGeminiArgon
-    @Published public var geminiFlashSnapshot: UsageSnapshot = .mockGeminiFlash
-    @Published public var claudeOpusSnapshot: UsageSnapshot = .mockClaudeOpus
+    public static let refreshCooldown: TimeInterval = 60.0
+    
+    @Published public var antigravityStatus: ProviderStatus = .unavailable(reason: "Loading...")
+    @Published public var geminiStatus: ProviderStatus = .unavailable(reason: "Loading...")
     
     @Published public var isRefreshing: Bool = false
-    @Published public var lastUpdated: Date = Date()
+    @Published public var lastUpdated: Date? = nil
     @Published public var launchAtLogin: Bool = false
     
-    private var pollTimer: AnyCancellable?
+    private var refreshTask: Task<Void, Never>?
     
     public init() {
         checkLaunchAtLoginStatus()
-        refreshRealData()
-        startLiveTimers()
+        refresh(force: true)
     }
     
-    public func refresh() {
+    public func cooldownSecondsRemaining(at now: Date = Date()) -> Int {
+        guard let lastUpdated = lastUpdated else { return 0 }
+        let elapsed = now.timeIntervalSince(lastUpdated)
+        if elapsed >= Self.refreshCooldown { return 0 }
+        return max(1, Int(ceil(Self.refreshCooldown - elapsed)))
+    }
+    
+    public func refresh(force: Bool = false) {
+        guard !isRefreshing else { return }
+        if !force, cooldownSecondsRemaining() > 0 {
+            return
+        }
+        
         isRefreshing = true
-        refreshRealData()
         checkLaunchAtLoginStatus()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+        
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            async let agy = AntigravityUsageProvider.fetchUsage()
+            async let gem = GeminiUsageProvider.fetchUsage()
+            let (agyResult, gemResult) = await (agy, gem)
+            
+            guard !Task.isCancelled, let self = self else { return }
+            self.antigravityStatus = agyResult
+            self.geminiStatus = gemResult
+            self.lastUpdated = Date()
             self.isRefreshing = false
         }
     }
@@ -52,28 +71,5 @@ public final class UsageStore: ObservableObject {
                 launchAtLogin = SMAppService.mainApp.status == .enabled
             }
         }
-    }
-    
-    public func refreshRealData() {
-        Task.detached(priority: .background) {
-            let result = RealUsageProvider.fetchUsage()
-            await MainActor.run {
-                self.antigravitySnapshot = result.antigravity
-                self.geminiHydrogenSnapshot = result.geminiHydrogen
-                self.geminiArgonSnapshot = result.geminiArgon
-                self.geminiFlashSnapshot = result.geminiFlash
-                self.claudeOpusSnapshot = result.claudeOpus
-                self.lastUpdated = Date()
-            }
-        }
-    }
-    
-    private func startLiveTimers() {
-        // Auto-refresh from transcript files every 60 seconds
-        pollTimer = Timer.publish(every: 60.0, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] _ in
-                self?.refreshRealData()
-            }
     }
 }

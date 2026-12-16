@@ -4,16 +4,21 @@ public struct PopoverContentView: View {
     @ObservedObject var store: UsageStore
     @ObservedObject var updater = UpdateChecker.shared
     
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = .none
+        return f
+    }()
+    
     public init(store: UsageStore) {
         self.store = store
     }
     
     public var body: some View {
         VStack(spacing: 11) {
-            // Header
             headerView
             
-            // Upgrade Banner if a new release is detected
             if let update = updater.availableUpdate {
                 updateBanner(update: update)
             }
@@ -21,58 +26,34 @@ public struct PopoverContentView: View {
             Divider()
                 .opacity(0.3)
             
-            // Progress Bar Cards: Gemini Hydrogen, Gemini Argon, Gemini Flash, Claude Opus, and Antigravity
-            VStack(spacing: 8) {
-                // Gemini 4 Hydrogen (New Flagship Thinking / Reasoning)
-                ModelProgressBarCardView(
-                    title: "Gemini Hydrogen",
-                    subtitle: "Google Flagship",
-                    snapshot: store.geminiHydrogenSnapshot,
-                    accentGradient: LinearGradient(colors: [Color(red: 0.1, green: 0.85, blue: 0.7), Color(red: 0.2, green: 0.5, blue: 1.0)], startPoint: .leading, endPoint: .trailing)
-                )
-                
-                // Gemini 4 Argon (Pro Reasoning Tier)
-                ModelProgressBarCardView(
-                    title: "Gemini Argon",
-                    subtitle: "Google Pro",
-                    snapshot: store.geminiArgonSnapshot,
-                    accentGradient: LinearGradient(colors: [Color.blue, Color.purple], startPoint: .leading, endPoint: .trailing)
-                )
-                
-                // Gemini 3.8 Flash (Speed Tier)
-                ModelProgressBarCardView(
-                    title: "Gemini Flash",
-                    subtitle: "Fast Tier",
-                    snapshot: store.geminiFlashSnapshot,
-                    accentGradient: LinearGradient(colors: [Color(red: 0.1, green: 0.7, blue: 0.9), Color.blue], startPoint: .leading, endPoint: .trailing)
-                )
-                
-                // Claude Opus (Anthropic Reasoning - shown if usage exists or as legacy fallback)
-                if store.claudeOpusSnapshot.weeklyUsed > 0 || store.claudeOpusSnapshot.dailyUsed > 0 {
-                    ModelProgressBarCardView(
-                        title: "Claude Opus",
-                        subtitle: "Anthropic",
-                        snapshot: store.claudeOpusSnapshot,
-                        accentGradient: LinearGradient(colors: [Color(red: 0.85, green: 0.45, blue: 0.3), Color(red: 0.75, green: 0.25, blue: 0.35)], startPoint: .leading, endPoint: .trailing)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 10) {
+                    providerSection(
+                        header: "ANTIGRAVITY",
+                        status: store.antigravityStatus,
+                        gradient: LinearGradient(
+                            colors: [Color.cyan, Color.purple],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    
+                    providerSection(
+                        header: "GEMINI",
+                        status: store.geminiStatus,
+                        gradient: LinearGradient(
+                            colors: [Color(red: 0.1, green: 0.75, blue: 0.85), Color.blue],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
                     )
                 }
-                
-                // Antigravity (Total Agent / IDE Platform Usage)
-                ModelProgressBarCardView(
-                    title: "Antigravity",
-                    subtitle: "All Agents",
-                    snapshot: store.antigravitySnapshot,
-                    accentGradient: LinearGradient(colors: [Color.cyan, Color.purple], startPoint: .leading, endPoint: .trailing)
-                )
             }
-            
-            // Combined Weekly Mini Chart
-            weeklyActivitySection
+            .frame(maxHeight: 380)
             
             Divider()
                 .opacity(0.3)
             
-            // Footer with clean Launch at Login toggle
             footerView
         }
         .padding(13)
@@ -80,7 +61,207 @@ public struct PopoverContentView: View {
         .background(.ultraThinMaterial)
     }
     
+    // MARK: - Provider Sections
+    
+    @ViewBuilder
+    private func providerSection(
+        header: String,
+        status: ProviderStatus,
+        gradient: LinearGradient
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(header)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.secondary)
+                
+                Spacer()
+                
+                switch status {
+                case .loaded(let plan, let account, _, _):
+                    if header == "GEMINI" {
+                        Button(action: {
+                            Task {
+                                await GeminiWebSessionManager.shared.signOut()
+                                store.refresh(force: true)
+                            }
+                        }) {
+                            Text("Sign out")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let plan = plan, !plan.isEmpty {
+                        pillBadge(plan)
+                    } else if let account = account, !account.isEmpty {
+                        pillBadge(account)
+                    }
+                case .tokenFallback:
+                    pillBadge("Local Tokens")
+                case .needsSignIn, .unavailable:
+                    EmptyView()
+                }
+            }
+            
+            switch status {
+            case .loaded(_, _, let groups, let note):
+                ForEach(groups) { group in
+                    ModelProgressBarCardView(
+                        title: group.title,
+                        subtitle: nil,
+                        buckets: group.buckets,
+                        accentGradient: gradient
+                    )
+                }
+                if let note = note, !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 4)
+                }
+                
+            case .tokenFallback(let summary, let note):
+                tokenFallbackCard(summary: summary, note: note)
+                
+            case .needsSignIn(let message):
+                signInCard(message: message)
+                
+            case .unavailable(let reason):
+                if store.isRefreshing && reason == "Loading..." {
+                    loadingPlaceholderCard()
+                } else {
+                    unavailableCard(reason: reason)
+                }
+            }
+        }
+    }
+    
+    private func signInCard(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.crop.circle.badge.checkmark")
+                .font(.system(size: 13))
+                .foregroundColor(.accentColor)
+            
+            Text(message)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+            
+            Spacer()
+            
+            Button(action: {
+                GeminiWebSessionManager.shared.showSignInWindow {
+                    store.refresh(force: true)
+                }
+            }) {
+                Text("Sign in")
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor)
+                    .foregroundColor(.white)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        )
+    }
+    
+    private func pillBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(0.06))
+            )
+    }
+    
+    private func tokenFallbackCard(summary: TokenUsageSummary, note: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Today")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.primary.opacity(0.85))
+                Spacer()
+                Text("\(formatTokens(summary.todayTokens)) tokens (\(summary.todayRequests) turns)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+            
+            HStack {
+                Text("7-Day Total")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.primary.opacity(0.85))
+                Spacer()
+                Text("\(formatTokens(summary.weeklyTokens)) tokens (\(summary.weeklyRequests) turns)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+            
+            Text(note)
+                .font(.system(size: 9.5))
+                .foregroundColor(.secondary.opacity(0.85))
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        )
+    }
+    
+    private func loadingPlaceholderCard() -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Checking usage...")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        )
+    }
+    
+    private func unavailableCard(reason: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+            Text(reason)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+        )
+    }
+    
+    private func formatTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        } else if count >= 1_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+    
     // MARK: - Update Notification Banner
+    
     private func updateBanner(update: ReleaseInfo) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
@@ -130,6 +311,7 @@ public struct PopoverContentView: View {
     }
     
     // MARK: - Header
+    
     private var headerView: some View {
         HStack {
             HStack(spacing: 6) {
@@ -145,97 +327,48 @@ public struct PopoverContentView: View {
             
             Spacer()
             
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(Color.green)
-                    .frame(width: 7, height: 7)
-                Text("Active")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
-        }
-    }
-    
-    // MARK: - Weekly Activity Bar Chart
-    private var weeklyActivitySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("WEEKLY ACTIVITY")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                HStack(spacing: 8) {
-                    HStack(spacing: 3) {
-                        Circle().fill(Color(red: 0.1, green: 0.85, blue: 0.7)).frame(width: 5, height: 5)
-                        Text("Hydrogen").font(.system(size: 8)).foregroundColor(.secondary)
-                    }
-                    HStack(spacing: 3) {
-                        Circle().fill(Color.blue).frame(width: 5, height: 5)
-                        Text("Argon").font(.system(size: 8)).foregroundColor(.secondary)
-                    }
-                    HStack(spacing: 3) {
-                        Circle().fill(Color.cyan).frame(width: 5, height: 5)
-                        Text("Flash").font(.system(size: 8)).foregroundColor(.secondary)
-                    }
-                    if store.claudeOpusSnapshot.weeklyUsed > 0 {
-                        HStack(spacing: 3) {
-                            Circle().fill(Color(red: 0.85, green: 0.45, blue: 0.3)).frame(width: 5, height: 5)
-                            Text("Claude").font(.system(size: 8)).foregroundColor(.secondary)
+            if store.isRefreshing {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                    Text("Refreshing...")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            } else if let updated = store.lastUpdated {
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    let remaining = store.cooldownSecondsRemaining(at: context.date)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 7, height: 7)
+                        if remaining > 0 {
+                            Text("Updated \(Self.timeFormatter.string(from: updated)) · \(remaining)s")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        } else {
+                            Text("Updated \(Self.timeFormatter.string(from: updated))")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
                         }
                     }
                 }
-            }
-            
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(0..<store.antigravitySnapshot.weeklyDays.count, id: \.self) { idx in
-                    let hydrogenDay = store.geminiHydrogenSnapshot.weeklyDays[idx]
-                    let argonDay = store.geminiArgonSnapshot.weeklyDays[idx]
-                    let flashDay = store.geminiFlashSnapshot.weeklyDays[idx]
-                    let claudeDay = store.claudeOpusSnapshot.weeklyDays[idx]
-                    
-                    VStack(spacing: 3) {
-                        HStack(alignment: .bottom, spacing: 1.5) {
-                            // Hydrogen Bar
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(LinearGradient(colors: [Color(red: 0.1, green: 0.85, blue: 0.7), Color.teal], startPoint: .top, endPoint: .bottom))
-                                .frame(width: 4, height: max(2, CGFloat(hydrogenDay.fraction * 22)))
-                            
-                            // Argon Bar
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(LinearGradient(colors: [.blue, .purple], startPoint: .top, endPoint: .bottom))
-                                .frame(width: 4, height: max(2, CGFloat(argonDay.fraction * 22)))
-                            
-                            // Flash Bar
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(LinearGradient(colors: [.cyan, .blue], startPoint: .top, endPoint: .bottom))
-                                .frame(width: 4, height: max(2, CGFloat(flashDay.fraction * 22)))
-                            
-                            // Claude Bar (if present)
-                            if store.claudeOpusSnapshot.weeklyUsed > 0 {
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(Color(red: 0.85, green: 0.45, blue: 0.3))
-                                    .frame(width: 4, height: max(2, CGFloat(claudeDay.fraction * 22)))
-                            }
-                        }
-                        
-                        Text(hydrogenDay.dayName)
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.secondary.opacity(0.5))
+                        .frame(width: 7, height: 7)
+                    Text("Ready")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
             }
-            .frame(height: 34)
-            .padding(.top, 2)
         }
-        .padding(9)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
-        )
     }
     
     // MARK: - Footer
+    
     private var footerView: some View {
         HStack {
             Button(action: {
