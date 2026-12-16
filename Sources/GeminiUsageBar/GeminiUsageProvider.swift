@@ -14,7 +14,16 @@ public enum GeminiUsageProvider {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let geminiDir = home.appendingPathComponent(".gemini")
         
-        // 1. Primary: Cloud Code Assist OAuth quota
+        // 1. Primary: Web session probe for Gemini App (gemini.google.com/usage)
+        let webStatus = await GeminiWebSessionManager.shared.fetchUsage()
+        switch webStatus {
+        case .loaded:
+            return webStatus
+        case .needsSignIn, .tokenFallback, .unavailable:
+            break
+        }
+        
+        // 2. Fallback: Cloud Code Assist OAuth quota (for GCP/Enterprise Gemini CLI users)
         if let creds = loadOAuthCreds(from: geminiDir) {
             var activeToken = creds.accessToken
             var tokenExpired = false
@@ -39,38 +48,14 @@ public enum GeminiUsageProvider {
                     return .loaded(plan: codeAssist.plan, account: nil, groups: [group])
                 }
             }
-            
-            // Fallback to local token stats if OAuth failed/expired or API-key mode
-            if let summary = scanLocalGeminiSessions(geminiDir: geminiDir) {
-                let note = tokenExpired
-                    ? "OAuth expired — showing local token usage"
-                    : "Quota API unavailable — showing local token usage"
-                return .tokenFallback(summary: summary, note: note)
-            }
-            
-            if tokenExpired {
-                return .unavailable(reason: "Gemini OAuth expired — run `gemini` to re-authenticate")
-            }
         }
         
-        // 2. Web session probe for Gemini App (gemini.google.com/usage)
-        let webStatus = await GeminiWebSessionManager.shared.fetchUsage()
-        switch webStatus {
-        case .loaded:
+        // 3. If web session needs sign-in, surface the Sign in card (don't let stale oauth_creds block it)
+        if case .needsSignIn = webStatus {
             return webStatus
-        case .needsSignIn:
-            if let summary = scanLocalGeminiSessions(geminiDir: geminiDir) {
-                return .tokenFallback(
-                    summary: summary,
-                    note: "Local token usage (API key / offline mode)"
-                )
-            }
-            return webStatus
-        case .tokenFallback, .unavailable:
-            break
         }
         
-        // 3. Fallback: Local Gemini CLI session logs (~/.gemini/tmp/*/chats/)
+        // 4. Fallback: Local Gemini CLI session logs (~/.gemini/tmp/*/chats/)
         if let summary = scanLocalGeminiSessions(geminiDir: geminiDir) {
             return .tokenFallback(
                 summary: summary,
