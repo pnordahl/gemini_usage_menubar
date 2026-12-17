@@ -286,10 +286,18 @@ public enum AntigravityUsageProvider {
             return nil
         }
         
+        let payload = (root["response"] as? [String: Any])
+            ?? (root["quotaSummary"] as? [String: Any])
+            ?? (root["data"] as? [String: Any])
+            ?? root
+        
         var geminiCandidates: [QuotaBucket] = []
         var claudeCandidates: [QuotaBucket] = []
         
-        let rawGroups = (root["groups"] as? [[String: Any]])
+        let rawGroups = (payload["groups"] as? [[String: Any]])
+            ?? (payload["quotaGroups"] as? [[String: Any]])
+            ?? (payload["modelGroups"] as? [[String: Any]])
+            ?? (root["groups"] as? [[String: Any]])
             ?? (root["quotaGroups"] as? [[String: Any]])
             ?? (root["modelGroups"] as? [[String: Any]])
         
@@ -312,8 +320,10 @@ public enum AntigravityUsageProvider {
             }
         }
         
-        if geminiCandidates.isEmpty && claudeCandidates.isEmpty,
-           let flatBuckets = root["buckets"] as? [[String: Any]] {
+        if geminiCandidates.isEmpty && claudeCandidates.isEmpty {
+            let flatBuckets = (payload["buckets"] as? [[String: Any]])
+                ?? (root["buckets"] as? [[String: Any]])
+                ?? []
             for bucketObj in flatBuckets {
                 guard let bucket = parseSingleBucket(bucketObj) else { continue }
                 let combined = "\(bucket.id) \(bucket.label)".lowercased()
@@ -339,11 +349,30 @@ public enum AntigravityUsageProvider {
             remainingFraction = rf
         } else if let rf = obj["remaining_fraction"] as? Double {
             remainingFraction = rf
+        } else if let rf = obj["remainingFraction"] as? Int {
+            remainingFraction = Double(rf)
+        } else if let rf = obj["remaining_fraction"] as? Int {
+            remainingFraction = Double(rf)
         } else {
             return nil
         }
         
-        let rawName = (obj["displayName"] as? String) ?? (obj["window"] as? String) ?? id
+        let displayName = (obj["displayName"] as? String) ?? ""
+        let windowHint = (obj["window"] as? String)
+            ?? (obj["windowType"] as? String)
+            ?? (obj["quotaWindow"] as? String)
+            ?? ""
+        let rawName: String
+        if !displayName.isEmpty && !windowHint.isEmpty && !displayName.lowercased().contains(windowHint.lowercased()) {
+            rawName = "\(displayName) \(windowHint)"
+        } else if !displayName.isEmpty {
+            rawName = displayName
+        } else if !windowHint.isEmpty {
+            rawName = windowHint
+        } else {
+            rawName = id
+        }
+        
         let resetStr = (obj["resetTime"] as? String) ?? (obj["reset_time"] as? String)
         let resetDate = resetStr.flatMap(parseISO8601)
         
@@ -393,29 +422,133 @@ public enum AntigravityUsageProvider {
         return buildPoolGroup(geminiCandidates: geminiCandidates, claudeCandidates: claudeCandidates)
     }
     
+    private enum PoolWindow {
+        case hourly
+        case weekly
+        case unknown
+    }
+    
+    private static func classifyWindow(for bucket: QuotaBucket) -> PoolWindow {
+        let text = "\(bucket.id) \(bucket.label)".lowercased()
+        if text.contains("week") || text.contains("7d") || text.contains("7-day") {
+            return .weekly
+        }
+        if text.contains("hour") || text.contains("5h") || text.contains("5-h") || text.contains("1h") || text.contains("daily") || text.contains("1d") {
+            return .hourly
+        }
+        return .unknown
+    }
+    
+    private static func buildWindowedBuckets(
+        poolName: String,
+        poolId: String,
+        candidates: [QuotaBucket],
+        now: Date = Date()
+    ) -> [QuotaBucket] {
+        guard !candidates.isEmpty else { return [] }
+        
+        var hourly: [QuotaBucket] = []
+        var weekly: [QuotaBucket] = []
+        var unknown: [QuotaBucket] = []
+        
+        for candidate in candidates {
+            switch classifyWindow(for: candidate) {
+            case .hourly: hourly.append(candidate)
+            case .weekly: weekly.append(candidate)
+            case .unknown: unknown.append(candidate)
+            }
+        }
+        
+        // If labels didn't specify windows, cluster by reset time so distinct
+        // hourly vs. weekly buckets aren't collapsed into a single bar.
+        if hourly.isEmpty && weekly.isEmpty && unknown.count > 1 {
+            let withDates = unknown.compactMap { b -> (QuotaBucket, Date)? in
+                guard let d = b.resetTime else { return nil }
+                return (b, d)
+            }.sorted { $0.1 < $1.1 }
+            
+            var clusters: [[QuotaBucket]] = []
+            var clusterAnchors: [Date] = []
+            for (bucket, date) in withDates {
+                if let idx = clusterAnchors.firstIndex(where: { abs($0.timeIntervalSince(date)) < 1800 }) {
+                    clusters[idx].append(bucket)
+                } else {
+                    clusters.append([bucket])
+                    clusterAnchors.append(date)
+                }
+            }
+            
+            if clusters.count >= 2 {
+                var results: [QuotaBucket] = []
+                for (idx, cluster) in clusters.enumerated() {
+                    guard let worst = cluster.max(by: { $0.usedPercent < $1.usedPercent }) else { continue }
+                    let seconds = clusterAnchors[idx].timeIntervalSince(now)
+                    let isShortWindow = seconds <= 24 * 3600
+                    let suffix = isShortWindow ? "5-Hour" : "Weekly"
+                    let windowId = isShortWindow ? "5h" : "weekly"
+                    results.append(QuotaBucket(
+                        id: "\(poolId)-\(windowId)",
+                        label: "\(poolName) (\(suffix))",
+                        usedPercent: worst.usedPercent,
+                        resetTime: worst.resetTime
+                    ))
+                }
+                return results
+            }
+        }
+        
+        var results: [QuotaBucket] = []
+        if let maxHourly = hourly.max(by: { $0.usedPercent < $1.usedPercent }) {
+            results.append(QuotaBucket(
+                id: "\(poolId)-5h",
+                label: "\(poolName) (5-Hour)",
+                usedPercent: maxHourly.usedPercent,
+                resetTime: maxHourly.resetTime
+            ))
+        }
+        if let maxWeekly = weekly.max(by: { $0.usedPercent < $1.usedPercent }) {
+            results.append(QuotaBucket(
+                id: "\(poolId)-weekly",
+                label: "\(poolName) (Weekly)",
+                usedPercent: maxWeekly.usedPercent,
+                resetTime: maxWeekly.resetTime
+            ))
+        }
+        
+        if results.isEmpty, let maxUnknown = unknown.max(by: { $0.usedPercent < $1.usedPercent }) {
+            let label: String
+            if let reset = maxUnknown.resetTime {
+                let seconds = reset.timeIntervalSince(now)
+                label = seconds <= 24 * 3600 ? "\(poolName) (5-Hour)" : "\(poolName) (Weekly)"
+            } else {
+                label = poolName
+            }
+            results.append(QuotaBucket(
+                id: poolId,
+                label: label,
+                usedPercent: maxUnknown.usedPercent,
+                resetTime: maxUnknown.resetTime
+            ))
+        }
+        
+        return results
+    }
+    
     private static func buildPoolGroup(
         geminiCandidates: [QuotaBucket],
         claudeCandidates: [QuotaBucket]
     ) -> [QuotaGroup]? {
         var poolBuckets: [QuotaBucket] = []
-        
-        if let maxGemini = geminiCandidates.max(by: { $0.usedPercent < $1.usedPercent }) {
-            poolBuckets.append(QuotaBucket(
-                id: "agy-gemini-pool",
-                label: "Gemini",
-                usedPercent: maxGemini.usedPercent,
-                resetTime: maxGemini.resetTime
-            ))
-        }
-        
-        if let maxClaude = claudeCandidates.max(by: { $0.usedPercent < $1.usedPercent }) {
-            poolBuckets.append(QuotaBucket(
-                id: "agy-claude-pool",
-                label: "Claude",
-                usedPercent: maxClaude.usedPercent,
-                resetTime: maxClaude.resetTime
-            ))
-        }
+        poolBuckets.append(contentsOf: buildWindowedBuckets(
+            poolName: "Gemini",
+            poolId: "agy-gemini-pool",
+            candidates: geminiCandidates
+        ))
+        poolBuckets.append(contentsOf: buildWindowedBuckets(
+            poolName: "Claude",
+            poolId: "agy-claude-pool",
+            candidates: claudeCandidates
+        ))
         
         guard !poolBuckets.isEmpty else { return nil }
         return [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: poolBuckets)]
