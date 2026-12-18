@@ -12,7 +12,7 @@ public struct ReleaseInfo {
 public final class UpdateChecker: ObservableObject {
     public static let shared = UpdateChecker()
     
-    public static let currentVersion = "1.1.0"
+    public static let currentVersion = "1.2.0"
     public static let repo = "pnordahl/gemini_usage_menubar"
     
     @Published public var availableUpdate: ReleaseInfo? = nil
