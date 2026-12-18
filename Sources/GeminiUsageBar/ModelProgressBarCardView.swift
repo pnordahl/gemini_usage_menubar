@@ -93,10 +93,14 @@ public struct ModelProgressBarCardView: View {
                 
                 Spacer()
                 
-                if let countdown = bucket.resetCountdownText() {
-                    Text(countdown)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(.secondary)
+                if bucket.resetTime != nil || bucket.resetLabel != nil {
+                    TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                        if let countdown = bucket.resetCountdownText(from: context.date) {
+                            Text(countdown)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
                 
                 Text(String(format: "%.0f%% used", bucket.usedPercent))
