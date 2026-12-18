@@ -27,6 +27,11 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
     private var probeTimeoutTask: Task<Void, Never>?
     private var probePollTask: Task<Void, Never>?
     
+    // Preserve last known reset times across transitions (e.g. when quota hits 100%
+    // and the page temporarily omits or rephrases the reset line).
+    private var lastKnownResetTimes: [String: Date] = [:]
+    private var lastKnownResetLabels: [String: String] = [:]
+    
     private override init() {
         super.init()
     }
@@ -70,6 +75,8 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
     }
     
     public func signOut() async {
+        lastKnownResetTimes.removeAll()
+        lastKnownResetLabels.removeAll()
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let records = await store.dataRecords(ofTypes: types)
@@ -167,7 +174,7 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
         if let payloads = try? await webView.evaluateJavaScript("window.__geminiUsagePayloads || []") as? [String] {
             for raw in payloads {
                 if let status = Self.parseGraphQLPayload(raw) {
-                    return status
+                    return applyCachedResets(to: status)
                 }
             }
         }
@@ -175,10 +182,56 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
         // 2. Fallback: parse rendered DOM text on gemini.google.com/usage
         if let text = try? await webView.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String,
            let status = Self.parseRenderedUsageText(text) {
-            return status
+            return applyCachedResets(to: status)
         }
         
         return nil
+    }
+    
+    private func applyCachedResets(to status: ProviderStatus) -> ProviderStatus {
+        guard case .loaded(let plan, let account, let groups, let note) = status else {
+            return status
+        }
+        let now = Date()
+        let updatedGroups = groups.map { group -> QuotaGroup in
+            let updatedBuckets = group.buckets.map { bucket -> QuotaBucket in
+                var resolvedDate = bucket.resetTime
+                var resolvedLabel = bucket.resetLabel
+                
+                if let date = resolvedDate {
+                    lastKnownResetTimes[bucket.id] = date
+                    if let label = resolvedLabel {
+                        lastKnownResetLabels[bucket.id] = label
+                    } else {
+                        lastKnownResetLabels.removeValue(forKey: bucket.id)
+                    }
+                } else if let label = resolvedLabel {
+                    lastKnownResetLabels[bucket.id] = label
+                    if let cachedDate = lastKnownResetTimes[bucket.id],
+                       cachedDate > now.addingTimeInterval(-900) {
+                        resolvedDate = cachedDate
+                    }
+                } else {
+                    if let cachedDate = lastKnownResetTimes[bucket.id],
+                       cachedDate > now.addingTimeInterval(-900) {
+                        resolvedDate = cachedDate
+                    }
+                    if resolvedDate == nil, let cachedLabel = lastKnownResetLabels[bucket.id] {
+                        resolvedLabel = cachedLabel
+                    }
+                }
+                
+                return QuotaBucket(
+                    id: bucket.id,
+                    label: bucket.label,
+                    usedPercent: bucket.usedPercent,
+                    resetTime: resolvedDate,
+                    resetLabel: resolvedLabel
+                )
+            }
+            return QuotaGroup(id: group.id, title: group.title, buckets: updatedBuckets)
+        }
+        return .loaded(plan: plan, account: account, groups: updatedGroups, note: note)
     }
     
     private func finishProbe(with status: ProviderStatus) {
@@ -272,12 +325,14 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
                     if let pct = dict["percentUsed"] as? Int { return Double(pct) }
                     if let pct = dict["usedPercent"] as? Int { return Double(pct) }
                     if let frac = dict["usedFraction"] as? Double { return frac * 100.0 }
+                    if let frac = dict["usedFraction"] as? Int { return Double(frac) * 100.0 }
                     if let rem = dict["remainingFraction"] as? Double { return (1.0 - rem) * 100.0 }
+                    if let rem = dict["remainingFraction"] as? Int { return Double(1 - rem) * 100.0 }
                     return nil
                 }()
                 
                 let resetDate: Date? = {
-                    for key in ["resetTime", "resetsAt", "resetAt", "nextResetTime"] {
+                    for key in ["resetTime", "resetsAt", "resetAt", "nextResetTime", "refreshTime", "resetTimestamp", "nextResetAt", "limitResetTime"] {
                         if let str = dict[key] as? String, let d = parseISO8601(str) { return d }
                         if let ts = dict[key] as? Double {
                             return Date(timeIntervalSince1970: ts > 1e12 ? ts / 1000.0 : ts)
@@ -292,15 +347,11 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
                 
                 let upper = typeStr.uppercased()
                 if upper.contains("GXU_FIVE_HOURLY") || upper.contains("FIVE_HOUR") {
-                    if let pct = percentUsed {
-                        fiveHourPercent = pct
-                        fiveHourReset = resetDate
-                    }
+                    if let pct = percentUsed { fiveHourPercent = pct }
+                    if let r = resetDate { fiveHourReset = r }
                 } else if upper.contains("GXU_WEEKLY") || upper.contains("WEEKLY") {
-                    if let pct = percentUsed {
-                        weeklyPercent = pct
-                        weeklyReset = resetDate
-                    }
+                    if let pct = percentUsed { weeklyPercent = pct }
+                    if let r = resetDate { weeklyReset = r }
                 }
                 
                 for (_, val) in dict {
@@ -340,7 +391,7 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
     
     private static func parseRenderedUsageText(_ text: String) -> ProviderStatus? {
         let lower = text.lowercased()
-        guard lower.contains("% used") else { return nil }
+        guard lower.contains("% used") || lower.contains("limit reached") || lower.contains("reached your limit") else { return nil }
         
         let lines = text
             .components(separatedBy: .newlines)
@@ -381,17 +432,24 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
                 }
             }
             
-            if l.contains("reset") {
+            let isResetLine = l.contains("reset")
+                || l.contains("refresh")
+                || l.contains("available again")
+                || l.contains("try again")
+            
+            if isResetLine {
                 let parsedDate = parseResetPhrase(line)
-                if activeSection == "weekly" && weeklyResetDate == nil && weeklyResetLabel == nil {
-                    weeklyResetDate = parsedDate
-                    weeklyResetLabel = line
-                } else if fiveHourResetDate == nil && fiveHourResetLabel == nil {
-                    fiveHourResetDate = parsedDate
-                    fiveHourResetLabel = line
-                } else if weeklyResetDate == nil && weeklyResetLabel == nil {
-                    weeklyResetDate = parsedDate
-                    weeklyResetLabel = line
+                if parsedDate != nil || l.contains("reset") || l.contains("refresh") {
+                    if activeSection == "weekly" && weeklyResetDate == nil && weeklyResetLabel == nil {
+                        weeklyResetDate = parsedDate
+                        weeklyResetLabel = line
+                    } else if fiveHourResetDate == nil && fiveHourResetLabel == nil {
+                        fiveHourResetDate = parsedDate
+                        fiveHourResetLabel = line
+                    } else if weeklyResetDate == nil && weeklyResetLabel == nil {
+                        weeklyResetDate = parsedDate
+                        weeklyResetLabel = line
+                    }
                 }
             }
         }
@@ -422,10 +480,41 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
     }
     
     private static func parseResetPhrase(_ line: String, now: Date = Date()) -> Date? {
+        let lower = line.lowercased()
+        
+        // 1. Relative durations (e.g. "Resets in 2d 5h", "Resets in 1h 45m", "in 30 minutes")
+        let relPatterns: [(String, Double)] = [
+            (#"(\d+)\s*d(?:ay)?s?"#, 86400),
+            (#"(\d+)\s*h(?:our|r)?s?"#, 3600),
+            (#"(\d+)\s*m(?:inute|in)?s?"#, 60)
+        ]
+        if lower.contains(" in ") || lower.hasPrefix("in ") {
+            var totalSeconds: Double = 0
+            var matchedAny = false
+            for (pattern, multiplier) in relPatterns {
+                if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+                   let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+                   let range = Range(match.range(at: 1), in: lower),
+                   let val = Double(lower[range]) {
+                    totalSeconds += val * multiplier
+                    matchedAny = true
+                }
+            }
+            if matchedAny && totalSeconds > 0 {
+                return now.addingTimeInterval(totalSeconds)
+            }
+        }
+        
+        // 2. Strip common leading phrases and try exact date/time formats
         var cleaned = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["Resets at ", "Resets on ", "Resets ", "resets at ", "resets on ", "resets "] {
-            if cleaned.hasPrefix(prefix) {
-                cleaned = String(cleaned.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        for prefix in [
+            "Resets at ", "Resets on ", "Resets ", "resets at ", "resets on ", "resets ",
+            "Refreshes at ", "Refreshes on ", "Refreshes ", "refreshes at ", "refreshes on ", "refreshes ",
+            "Available again at ", "Available again on ", "available again at ", "available again on ",
+            "Try again at ", "try again at "
+        ] {
+            if let range = cleaned.range(of: prefix, options: .caseInsensitive) {
+                cleaned = String(cleaned[range.upperBound...]).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".,;:")))
                 break
             }
         }
@@ -469,6 +558,26 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
                     if candidate < now.addingTimeInterval(-86400) {
                         comps.year = currentYear + 1
                         candidate = calendar.date(from: comps) ?? candidate
+                    }
+                    return candidate
+                }
+            }
+        }
+        
+        // 3. Last resort: extract an inline clock time like "10:30 AM" inside a longer sentence
+        let inlineTimePattern = #"\b(\d{1,2}:\d{2}\s*[APap][Mm])\b"#
+        if let regex = try? NSRegularExpression(pattern: inlineTimePattern),
+           let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+           let range = Range(match.range(at: 1), in: line) {
+            let timeStr = String(line[range]).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = "h:mm a"
+            if let parsedTime = df.date(from: timeStr) {
+                let comps = calendar.dateComponents([.hour, .minute], from: parsedTime)
+                if var candidate = calendar.date(bySettingHour: comps.hour ?? 0, minute: comps.minute ?? 0, second: 0, of: now) {
+                    if candidate <= now {
+                        candidate = calendar.date(byAdding: .day, value: 1, to: candidate) ?? candidate
                     }
                     return candidate
                 }
