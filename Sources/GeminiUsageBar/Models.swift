@@ -19,7 +19,7 @@ public struct QuotaBucket: Identifiable, Equatable {
         guard let resetTime = resetTime else { return resetLabel }
         let seconds = Int(resetTime.timeIntervalSince(now))
         if seconds <= 0 {
-            return "Resetting soon"
+            return "Resets in 0m"
         }
         let days = seconds / 86400
         let hours = (seconds % 86400) / 3600

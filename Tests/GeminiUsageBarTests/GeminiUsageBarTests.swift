@@ -16,5 +16,5 @@ import Testing
 
     #expect(in2h15m.resetCountdownText(from: now) == "Resets in 2h 15m")
     #expect(in3d4h.resetCountdownText(from: now) == "Resets in 3d 4h")
-    #expect(past.resetCountdownText(from: now) == "Resetting soon")
+    #expect(past.resetCountdownText(from: now) == "Resets in 0m")
 }
