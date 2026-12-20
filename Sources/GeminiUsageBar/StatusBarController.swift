@@ -84,8 +84,8 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     private func updateStatusBarItem() {
         guard let button = statusItem.button else { return }
         
-        let agyPercent = store.antigravityStatus.maxUsedPercent
-        let geminiPercent = store.geminiStatus.maxUsedPercent
+        let agyPercent = store.antigravityStatus.antigravityMenuBarUsedPercent
+        let geminiPercent = store.geminiStatus.geminiMenuBarUsedPercent
         
         let gaugeImage = MenuBarGaugeRenderer.renderGaugeIcon(
             agyPercent: agyPercent,

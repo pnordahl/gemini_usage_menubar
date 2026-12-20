@@ -78,6 +78,46 @@ public enum ProviderStatus: Equatable {
             return nil
         }
     }
+    
+    /// Menu bar percentage for Antigravity, scoped to Gemini models (preferring the 5-hour bucket)
+    /// so Claude quota usage and slow-moving weekly quotas do not dominate the indicator.
+    public var antigravityMenuBarUsedPercent: Double? {
+        switch self {
+        case .loaded(_, _, let groups, _):
+            let buckets = groups.flatMap(\.buckets)
+            let geminiBuckets = buckets.filter { bucket in
+                bucket.id.hasPrefix("agy-gemini-pool") || bucket.label.lowercased().contains("gemini")
+            }
+            guard !geminiBuckets.isEmpty else { return nil }
+            if let fiveHour = geminiBuckets.first(where: {
+                let text = "\($0.id) \($0.label)".lowercased()
+                return $0.id == "agy-gemini-pool-5h" || text.contains("5-hour") || text.contains("5h")
+            }) {
+                return fiveHour.usedPercent
+            }
+            return geminiBuckets.map(\.usedPercent).max()
+        case .tokenFallback, .needsSignIn, .unavailable:
+            return nil
+        }
+    }
+    
+    /// Menu bar percentage for Gemini, preferring the 5-hour bucket over weekly.
+    public var geminiMenuBarUsedPercent: Double? {
+        switch self {
+        case .loaded(_, _, let groups, _):
+            let buckets = groups.flatMap(\.buckets)
+            guard !buckets.isEmpty else { return 0.0 }
+            if let fiveHour = buckets.first(where: {
+                let text = "\($0.id) \($0.label)".lowercased()
+                return $0.id == "gemini-app-5h" || text.contains("5-hour") || text.contains("5h")
+            }) {
+                return fiveHour.usedPercent
+            }
+            return buckets.map(\.usedPercent).max()
+        case .tokenFallback, .needsSignIn, .unavailable:
+            return nil
+        }
+    }
 }
 
 public struct UsageResult: Equatable {
