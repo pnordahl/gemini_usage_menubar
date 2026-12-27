@@ -30,6 +30,7 @@ public struct PopoverContentView: View {
                 providerSection(
                     header: "ANTIGRAVITY",
                     status: store.antigravityStatus,
+                    isRefreshing: store.isRefreshingAntigravity,
                     gradient: LinearGradient(
                         colors: [Color.cyan, Color.purple],
                         startPoint: .leading,
@@ -40,6 +41,7 @@ public struct PopoverContentView: View {
                 providerSection(
                     header: "GEMINI",
                     status: store.geminiStatus,
+                    isRefreshing: store.isRefreshingGemini,
                     gradient: LinearGradient(
                         colors: [Color(red: 0.1, green: 0.75, blue: 0.85), Color.blue],
                         startPoint: .leading,
@@ -65,6 +67,7 @@ public struct PopoverContentView: View {
     private func providerSection(
         header: String,
         status: ProviderStatus,
+        isRefreshing: Bool,
         gradient: LinearGradient
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -109,7 +112,8 @@ public struct PopoverContentView: View {
                         title: group.title,
                         subtitle: nil,
                         buckets: group.buckets,
-                        accentGradient: gradient
+                        accentGradient: gradient,
+                        isRefreshing: isRefreshing
                     )
                 }
                 if let note = note, !note.isEmpty {

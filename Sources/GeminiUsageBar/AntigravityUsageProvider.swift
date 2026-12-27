@@ -454,10 +454,10 @@ public enum AntigravityUsageProvider {
                 return a.usedPercent < b.usedPercent
             }
             switch (a.resetTime, b.resetTime) {
-            case (nil, .some):
-                return true
-            case (.some, nil):
-                return false
+            case (nil, .some(let db)):
+                return db > now
+            case (.some(let da), nil):
+                return da <= now
             case (nil, nil):
                 return false
             case (let da?, let db?):
@@ -470,6 +470,16 @@ public enum AntigravityUsageProvider {
                 return aFuture ? (da > db) : (da < db)
             }
         }
+    }
+    
+    private static func sanitizedResetTime(for bucket: QuotaBucket, now: Date) -> Date? {
+        guard let reset = bucket.resetTime else { return nil }
+        // An unused (0%) bucket with an already-elapsed reset timestamp has no active countdown;
+        // dropping the stale timestamp prevents displaying a bogus "Resets in 0m".
+        if bucket.usedPercent <= 0.1 && reset <= now {
+            return nil
+        }
+        return reset
     }
     
     internal static func buildWindowedBuckets(
@@ -495,10 +505,18 @@ public enum AntigravityUsageProvider {
                 weekly.append(candidate)
             case .unknown:
                 if let reset = candidate.resetTime {
-                    // A 5-hour window cannot reset more than ~6 hours from now.
-                    // Anything beyond 6 hours (including a weekly bucket in its final 24h)
-                    // belongs to the weekly window, not 5-Hour.
-                    if reset.timeIntervalSince(now) <= TimestampParsing.fiveHourMaxWindow {
+                    if reset <= now && candidate.usedPercent <= 0.1 {
+                        unknownNoDate.append(QuotaBucket(
+                            id: candidate.id,
+                            label: candidate.label,
+                            usedPercent: candidate.usedPercent,
+                            resetTime: nil,
+                            resetLabel: candidate.resetLabel
+                        ))
+                    } else if reset.timeIntervalSince(now) <= TimestampParsing.fiveHourMaxWindow {
+                        // A 5-hour window cannot reset more than ~6 hours from now.
+                        // Anything beyond 6 hours (including a weekly bucket in its final 24h)
+                        // belongs to the weekly window, not 5-Hour.
                         hourly.append(candidate)
                     } else {
                         weekly.append(candidate)
@@ -515,7 +533,7 @@ public enum AntigravityUsageProvider {
                 id: "\(poolId)-5h",
                 label: "\(poolName) (5-Hour)",
                 usedPercent: maxHourly.usedPercent,
-                resetTime: maxHourly.resetTime
+                resetTime: sanitizedResetTime(for: maxHourly, now: now)
             ))
         }
         if let maxDaily = selectRepresentativeBucket(from: daily, now: now) {
@@ -523,7 +541,7 @@ public enum AntigravityUsageProvider {
                 id: "\(poolId)-daily",
                 label: "\(poolName) (Daily)",
                 usedPercent: maxDaily.usedPercent,
-                resetTime: maxDaily.resetTime
+                resetTime: sanitizedResetTime(for: maxDaily, now: now)
             ))
         }
         if let maxWeekly = selectRepresentativeBucket(from: weekly, now: now) {
@@ -531,7 +549,7 @@ public enum AntigravityUsageProvider {
                 id: "\(poolId)-weekly",
                 label: "\(poolName) (Weekly)",
                 usedPercent: maxWeekly.usedPercent,
-                resetTime: maxWeekly.resetTime
+                resetTime: sanitizedResetTime(for: maxWeekly, now: now)
             ))
         }
         
@@ -540,7 +558,7 @@ public enum AntigravityUsageProvider {
                 id: poolId,
                 label: poolName,
                 usedPercent: maxUnknown.usedPercent,
-                resetTime: maxUnknown.resetTime
+                resetTime: sanitizedResetTime(for: maxUnknown, now: now)
             ))
         }
         

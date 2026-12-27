@@ -5,17 +5,20 @@ public struct ModelProgressBarCardView: View {
     let subtitle: String?
     let buckets: [QuotaBucket]
     let accentGradient: LinearGradient
+    let isRefreshing: Bool
     
     public init(
         title: String,
         subtitle: String? = nil,
         buckets: [QuotaBucket],
-        accentGradient: LinearGradient
+        accentGradient: LinearGradient,
+        isRefreshing: Bool = false
     ) {
         self.title = title
         self.subtitle = subtitle
         self.buckets = buckets
         self.accentGradient = accentGradient
+        self.isRefreshing = isRefreshing
     }
     
     private func barGradient(for percent: Double) -> LinearGradient {
@@ -95,7 +98,11 @@ public struct ModelProgressBarCardView: View {
                 
                 if bucket.resetTime != nil || bucket.resetLabel != nil {
                     TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                        if let countdown = bucket.resetCountdownText(from: context.date) {
+                        if isRefreshing && bucket.isResetExpired(at: context.date) {
+                            Text("Refreshing...")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundColor(.secondary)
+                        } else if let countdown = bucket.resetCountdownText(from: context.date) {
                             Text(countdown)
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundColor(.secondary)

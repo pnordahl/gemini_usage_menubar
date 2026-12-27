@@ -460,3 +460,309 @@ private func makeDate(_ iso: String) -> Date {
     let status = ProviderStatus.loaded(plan: "Pro", account: nil, groups: [group])
     #expect(status.geminiMenuBarUsedPercent == 64)
 }
+
+// MARK: - Stale / Expired Reset Prevention
+
+@Test func antigravityDropsExpiredResetOnUnusedBucketAndPrefersNilOverExpiredOnTie() async throws {
+    let now = makeDate("2026-12-27T10:00:00-07:00")
+    let expired = now.addingTimeInterval(-3600)
+
+    let candidates = [
+        QuotaBucket(id: "gem-5h-a", label: "Gemini 5-hour", usedPercent: 0, resetTime: expired),
+        QuotaBucket(id: "gem-5h-b", label: "Gemini 5h", usedPercent: 0, resetTime: nil),
+        QuotaBucket(id: "gem-unknown-stale", label: "Gemini Pro", usedPercent: 0, resetTime: expired),
+        QuotaBucket(id: "gem-weekly", label: "Gemini Weekly", usedPercent: 12, resetTime: now.addingTimeInterval(3 * 86400))
+    ]
+
+    let buckets = AntigravityUsageProvider.buildWindowedBuckets(
+        poolName: "Gemini",
+        poolId: "agy-gemini-pool",
+        candidates: candidates,
+        now: now
+    )
+
+    #expect(buckets.count == 2)
+    #expect(buckets[0].id == "agy-gemini-pool-5h")
+    #expect(buckets[0].usedPercent == 0)
+    #expect(buckets[0].resetTime == nil)
+    #expect(buckets[0].resetCountdownText(from: now) == nil)
+    #expect(buckets[1].id == "agy-gemini-pool-weekly")
+}
+
+@Test func antigravitySingleUnusedBucketWithExpiredResetDoesNotShowZeroMinutes() async throws {
+    let now = makeDate("2026-12-27T10:00:00-07:00")
+    let candidates = [
+        QuotaBucket(id: "gem-5h", label: "Gemini 5-hour", usedPercent: 0, resetTime: now.addingTimeInterval(-120))
+    ]
+
+    let buckets = AntigravityUsageProvider.buildWindowedBuckets(
+        poolName: "Gemini",
+        poolId: "agy-gemini-pool",
+        candidates: candidates,
+        now: now
+    )
+
+    #expect(buckets.count == 1)
+    #expect(buckets[0].resetTime == nil)
+    #expect(buckets[0].resetCountdownText(from: now) == nil)
+}
+
+@Test func geminiCLIQuotaDropsExpiredResetOnUnusedBucketAndPrefersNilOverExpired() async throws {
+    let now = makeDate("2026-12-27T17:00:00Z")
+    let json = """
+    {
+      "buckets": [
+        { "modelId": "gemini-2.5-pro", "remainingFraction": 1.0, "resetTime": "2026-12-27T16:00:00Z" },
+        { "modelId": "gemini-2.5-flash", "remainingFraction": 0.5 },
+        { "modelId": "gemini-2.5-flash", "remainingFraction": 0.5, "resetTime": "2026-12-27T16:30:00Z" }
+      ]
+    }
+    """
+    let buckets = GeminiUsageProvider.parseUserQuotaBuckets(from: Data(json.utf8), now: now)
+    #expect(buckets?.count == 2)
+    #expect(buckets?[0].id == "gemini-2.5-pro")
+    #expect(buckets?[0].resetTime == nil)
+    #expect(buckets?[1].id == "gemini-2.5-flash")
+    #expect(buckets?[1].resetTime == nil)
+}
+
+@Test @MainActor func geminiResetCacheDropsExpiredResetOnUnusedAndDoesNotResurrectExpiredWhenExhausted() async throws {
+    let manager = GeminiWebSessionManager.shared
+    manager.resetCachedResetsForTesting()
+    defer { manager.resetCachedResetsForTesting() }
+
+    let now = makeDate("2026-12-27T10:00:00-07:00")
+
+    // 1. 0% used with an expired reset timestamp must drop the stale reset instead of showing "Resets in 0m".
+    let unusedExpired = ProviderStatus.loaded(
+        plan: "PRO",
+        account: nil,
+        groups: [QuotaGroup(id: "gemini-app", title: "Usage Limits", buckets: [
+            QuotaBucket(id: "gemini-app-5h", label: "5-Hour", usedPercent: 0, resetTime: now.addingTimeInterval(-300), resetLabel: "Resets at 9:55 AM")
+        ])]
+    )
+    let cleanedUnused = manager.applyCachedResets(to: unusedExpired, now: now)
+    if case .loaded(_, _, let groups, _) = cleanedUnused {
+        #expect(groups[0].buckets[0].resetTime == nil)
+        #expect(groups[0].buckets[0].resetLabel == nil)
+    } else {
+        Issue.record("Expected loaded status")
+    }
+
+    // 2. Even when exhausted (100%), an already-expired cached reset must not be resurrected.
+    let futureReset = now.addingTimeInterval(600)
+    _ = manager.applyCachedResets(
+        to: ProviderStatus.loaded(
+            plan: "PRO",
+            account: nil,
+            groups: [QuotaGroup(id: "gemini-app", title: "Usage Limits", buckets: [
+                QuotaBucket(id: "gemini-app-5h", label: "5-Hour", usedPercent: 100, resetTime: futureReset)
+            ])]
+        ),
+        now: now
+    )
+    let afterExpiryExhausted = manager.applyCachedResets(
+        to: ProviderStatus.loaded(
+            plan: "PRO",
+            account: nil,
+            groups: [QuotaGroup(id: "gemini-app", title: "Usage Limits", buckets: [
+                QuotaBucket(id: "gemini-app-5h", label: "5-Hour", usedPercent: 100, resetTime: nil)
+            ])]
+        ),
+        now: futureReset.addingTimeInterval(60)
+    )
+    if case .loaded(_, _, let groups, _) = afterExpiryExhausted {
+        #expect(groups[0].buckets[0].resetTime == nil)
+    } else {
+        Issue.record("Expected loaded status")
+    }
+}
+
+@Test @MainActor func usageStoreBypassesCooldownWhenCachedResetExpired() async throws {
+    let baseTime = makeDate("2026-12-27T10:00:00-07:00")
+    final class ClockBox: @unchecked Sendable {
+        var now: Date
+        init(_ now: Date) { self.now = now }
+    }
+    let clock = ClockBox(baseTime)
+
+    let store = UsageStore(
+        fetchAntigravity: { .unavailable(reason: "none") },
+        fetchGemini: { .unavailable(reason: "none") },
+        nowProvider: { clock.now },
+        autoStart: false
+    )
+
+    let resetAt = baseTime.addingTimeInterval(20)
+    store.antigravityStatus = .loaded(
+        plan: "Pro",
+        account: nil,
+        groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+            QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 30, resetTime: resetAt)
+        ])]
+    )
+    store.lastUpdated = baseTime
+
+    // Before reset & inside 60s cooldown -> should NOT refresh.
+    clock.now = baseTime.addingTimeInterval(15)
+    #expect(store.shouldRefresh(force: false) == false)
+
+    // After reset & >= 10s since lastUpdated (still inside 60s cooldown) -> MUST bypass cooldown and refresh.
+    clock.now = baseTime.addingTimeInterval(25)
+    #expect(store.hasExpiredReset() == true)
+    #expect(store.shouldRefresh(force: false) == true)
+
+    // Immediately after an update (< 10s retry floor), do not spam even if expired.
+    store.lastUpdated = baseTime.addingTimeInterval(22)
+    #expect(store.shouldRefresh(force: false) == false)
+}
+
+@Test @MainActor func usageStoreStreamsFastProviderWithoutWaitingForSlowProvider() async throws {
+    let agyStatus = ProviderStatus.loaded(
+        plan: "Pro",
+        account: nil,
+        groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+            QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 15)
+        ])]
+    )
+    let gemStatus = ProviderStatus.loaded(
+        plan: "PRO",
+        account: nil,
+        groups: [QuotaGroup(id: "gemini-app", title: "Usage Limits", buckets: [
+            QuotaBucket(id: "gemini-app-5h", label: "5-Hour", usedPercent: 25)
+        ])]
+    )
+
+    actor Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var isOpen = false
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { cont in
+                continuation = cont
+            }
+        }
+        func open() {
+            isOpen = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+    let gate = Gate()
+
+    let store = UsageStore(
+        fetchAntigravity: {
+            return agyStatus
+        },
+        fetchGemini: {
+            await gate.wait()
+            return gemStatus
+        },
+        autoStart: false
+    )
+
+    store.refresh(force: true)
+
+    // Poll briefly until fast Antigravity publishes while slow Gemini is still gated.
+    for _ in 0..<50 where store.isRefreshingAntigravity {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(store.antigravityStatus == agyStatus)
+    #expect(store.isRefreshingAntigravity == false)
+    #expect(store.isRefreshingGemini == true)
+    #expect(store.isRefreshing == true)
+
+    await gate.open()
+    await store.waitForCurrentRefresh()
+    #expect(store.geminiStatus == gemStatus)
+    #expect(store.isRefreshingGemini == false)
+    #expect(store.isRefreshing == false)
+}
+
+@Test @MainActor func usageStoreAutoRefreshesAfterUpcomingResetPasses() async throws {
+    final class Counter: @unchecked Sendable {
+        var count = 0
+    }
+    let counter = Counter()
+
+    let store = UsageStore(
+        fetchAntigravity: {
+            counter.count += 1
+            if counter.count == 1 {
+                return .loaded(
+                    plan: "Pro",
+                    account: nil,
+                    groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+                        QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 40, resetTime: Date().addingTimeInterval(0.05))
+                    ])]
+                )
+            }
+            return .loaded(
+                plan: "Pro",
+                account: nil,
+                groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+                    QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 0, resetTime: nil)
+                ])]
+            )
+        },
+        fetchGemini: { .unavailable(reason: "none") },
+        postResetBuffer: 0.05,
+        autoStart: false
+    )
+
+    store.refresh(force: true)
+    await store.waitForCurrentRefresh()
+
+    for _ in 0..<50 where counter.count < 2 || store.isRefreshing {
+        try? await Task.sleep(nanoseconds: 25_000_000)
+    }
+    await store.waitForCurrentRefresh()
+
+    #expect(counter.count == 2)
+    #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
+    #expect(store.hasExpiredReset() == false)
+}
+
+@Test @MainActor func usageStoreRefreshesOnSystemWakeWhenResetExpired() async throws {
+    let baseTime = makeDate("2026-12-27T10:00:00-07:00")
+    final class StateBox: @unchecked Sendable {
+        var now: Date
+        var fetchCount = 0
+        init(_ now: Date) { self.now = now }
+    }
+    let state = StateBox(baseTime)
+
+    let store = UsageStore(
+        fetchAntigravity: {
+            state.fetchCount += 1
+            return .loaded(
+                plan: "Pro",
+                account: nil,
+                groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+                    QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 0, resetTime: nil)
+                ])]
+            )
+        },
+        fetchGemini: { .unavailable(reason: "none") },
+        nowProvider: { state.now },
+        autoStart: false
+    )
+
+    store.antigravityStatus = .loaded(
+        plan: "Pro",
+        account: nil,
+        groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+            QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 50, resetTime: baseTime.addingTimeInterval(15))
+        ])]
+    )
+    store.lastUpdated = baseTime
+
+    // Wake up 30 seconds later (within 60s cooldown, but after resetTime expired) -> must refresh.
+    state.now = baseTime.addingTimeInterval(30)
+    store.handleSystemWake()
+    await store.waitForCurrentRefresh()
+
+    #expect(state.fetchCount == 1)
+    #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
+    #expect(store.hasExpiredReset() == false)
+}
