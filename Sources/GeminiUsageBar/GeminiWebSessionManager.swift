@@ -116,21 +116,56 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
             let hookScript = """
             (function() {
                 window.__geminiUsagePayloads = [];
+                function shouldCaptureUrl(url) {
+                    return typeof url === 'string' && (
+                        url.includes('executeQuery') ||
+                        url.includes('UsagePageQuery') ||
+                        url.includes('GetUsageInfo') ||
+                        url.includes('getUsageInfo')
+                    );
+                }
+                function maybePushPayload(text) {
+                    if (typeof text === 'string' && (
+                        text.includes('GXU_') ||
+                        text.includes('windowRefreshesAt') ||
+                        text.includes('percentageUsed') ||
+                        text.includes('remaining') ||
+                        text.includes('used')
+                    )) {
+                        window.__geminiUsagePayloads.push(text);
+                    }
+                }
                 const origFetch = window.fetch;
                 window.fetch = async function(...args) {
                     const resp = await origFetch.apply(this, args);
                     try {
                         const url = (typeof args[0] === 'string') ? args[0] : (args[0] && args[0].url) || '';
-                        if (url.includes('executeQuery') || url.includes('UsagePageQuery') || url.includes('GetUsageInfo') || url.includes('getUsageInfo')) {
+                        if (shouldCaptureUrl(url)) {
                             const clone = resp.clone();
-                            clone.text().then(t => {
-                                if (t.includes('GXU_') || t.includes('windowRefreshesAt') || t.includes('percentageUsed') || t.includes('remaining') || t.includes('used')) {
-                                    window.__geminiUsagePayloads.push(t);
-                                }
-                            }).catch(() => {});
+                            clone.text().then(maybePushPayload).catch(() => {});
                         }
                     } catch (e) {}
                     return resp;
+                };
+                const origOpen = XMLHttpRequest.prototype.open;
+                const origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__geminiUsageUrl = (typeof url === 'string') ? url : String(url || '');
+                    return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                    try {
+                        if (shouldCaptureUrl(this.__geminiUsageUrl)) {
+                            this.addEventListener('load', function() {
+                                try {
+                                    if (typeof this.responseText === 'string') {
+                                        maybePushPayload(this.responseText);
+                                    }
+                                } catch (e) {}
+                            });
+                        }
+                    } catch (e) {}
+                    return origSend.apply(this, arguments);
                 };
             })();
             """
@@ -141,7 +176,12 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
             webView.navigationDelegate = self
             self.probeWebView = webView
             
-            webView.load(URLRequest(url: Self.usageURL))
+            let request = URLRequest(
+                url: Self.usageURL,
+                cachePolicy: .reloadIgnoringLocalCacheData,
+                timeoutInterval: 9.0
+            )
+            webView.load(request)
             
             self.probeTimeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 9_000_000_000)
@@ -213,11 +253,24 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
                     resolvedLabel = nil
                 }
                 
+                // An unused (0%) bucket with an already-elapsed reset time has no active countdown;
+                // dropping it prevents displaying a stale "Resets in 0m".
+                if let date = resolvedDate, date <= now, bucket.usedPercent <= 0.1 {
+                    resolvedDate = nil
+                    resolvedLabel = nil
+                }
+                
                 if let date = resolvedDate {
-                    lastKnownResetTimes[bucket.id] = date
-                    if let label = resolvedLabel {
-                        lastKnownResetLabels[bucket.id] = label
+                    if date > now {
+                        lastKnownResetTimes[bucket.id] = date
+                        if let label = resolvedLabel {
+                            lastKnownResetLabels[bucket.id] = label
+                        } else {
+                            lastKnownResetLabels.removeValue(forKey: bucket.id)
+                        }
                     } else {
+                        // Do not persist an already-expired timestamp into the cache.
+                        lastKnownResetTimes.removeValue(forKey: bucket.id)
                         lastKnownResetLabels.removeValue(forKey: bucket.id)
                     }
                 } else if bucket.usedPercent <= 0.1 {
@@ -226,9 +279,8 @@ public final class GeminiWebSessionManager: NSObject, WKNavigationDelegate, NSWi
                     lastKnownResetLabels.removeValue(forKey: bucket.id)
                 } else {
                     let cachedDate = lastKnownResetTimes[bucket.id]
-                    let graceFloor = bucket.usedPercent >= 95 ? now.addingTimeInterval(-300) : now
                     let cacheStillValid: Bool = {
-                        guard let cached = cachedDate, cached > graceFloor else { return false }
+                        guard let cached = cachedDate, cached > now else { return false }
                         if let maxAllowed = maxAllowedDate, cached > maxAllowed { return false }
                         return true
                     }()

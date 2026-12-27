@@ -210,15 +210,20 @@ public enum GeminiUsageProvider {
                 .lazy
                 .compactMap { TimestampParsing.parseJSONTimestamp(obj[$0]) }
                 .first
+            let sanitizedReset: Date? = {
+                guard let resetDate = resetDate else { return nil }
+                if usedPercent <= 0.1 && resetDate <= now { return nil }
+                return resetDate
+            }()
             let candidate = QuotaBucket(
                 id: modelId,
                 label: modelId,
                 usedPercent: usedPercent,
-                resetTime: resetDate
+                resetTime: sanitizedReset
             )
             
             // Keep highest usedPercent if multiple tokenType buckets share a modelId;
-            // on ties, prefer a non-nil resetTime and the earliest upcoming reset.
+            // on ties, prefer a future resetTime over nil over an expired resetTime.
             if let existing = byModel[modelId] {
                 if shouldPrefer(candidate, over: existing, now: now) {
                     byModel[modelId] = candidate
@@ -241,9 +246,11 @@ public enum GeminiUsageProvider {
             return candidate.usedPercent > existing.usedPercent
         }
         switch (candidate.resetTime, existing.resetTime) {
-        case (.some, nil):
-            return true
-        case (nil, .some), (nil, nil):
+        case (.some(let candDate), nil):
+            return candDate > now
+        case (nil, .some(let existDate)):
+            return existDate <= now
+        case (nil, nil):
             return false
         case (let candDate?, let existDate?):
             let candFuture = candDate > now

@@ -36,6 +36,11 @@ public struct QuotaBucket: Identifiable, Equatable {
             return "Resets in <1m"
         }
     }
+    
+    public func isResetExpired(at now: Date = Date()) -> Bool {
+        guard let resetTime = resetTime else { return false }
+        return resetTime <= now
+    }
 }
 
 public struct QuotaGroup: Identifiable, Equatable {
@@ -115,6 +120,29 @@ public enum ProviderStatus: Equatable {
                 return fiveHour.usedPercent
             }
             return buckets.map(\.usedPercent).max()
+        case .tokenFallback, .needsSignIn, .unavailable:
+            return nil
+        }
+    }
+    
+    /// Returns true if any loaded bucket has a resetTime at or before `now`.
+    public func hasExpiredReset(at now: Date = Date()) -> Bool {
+        switch self {
+        case .loaded(_, _, let groups, _):
+            return groups.flatMap(\.buckets).contains { $0.isResetExpired(at: now) }
+        case .tokenFallback, .needsSignIn, .unavailable:
+            return false
+        }
+    }
+    
+    /// Returns the earliest upcoming resetTime strictly after `now` across all loaded buckets.
+    public func nextUpcomingResetTime(after now: Date = Date()) -> Date? {
+        switch self {
+        case .loaded(_, _, let groups, _):
+            return groups.flatMap(\.buckets)
+                .compactMap(\.resetTime)
+                .filter { $0 > now }
+                .min()
         case .tokenFallback, .needsSignIn, .unavailable:
             return nil
         }
