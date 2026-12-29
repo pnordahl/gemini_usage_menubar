@@ -450,8 +450,10 @@ public enum AntigravityUsageProvider {
     
     private static func selectRepresentativeBucket(from buckets: [QuotaBucket], now: Date) -> QuotaBucket? {
         buckets.max { a, b in
-            if a.usedPercent != b.usedPercent {
-                return a.usedPercent < b.usedPercent
+            let aUsed = a.effectiveUsedPercent(at: now)
+            let bUsed = b.effectiveUsedPercent(at: now)
+            if aUsed != bUsed {
+                return aUsed < bUsed
             }
             switch (a.resetTime, b.resetTime) {
             case (nil, .some(let db)):

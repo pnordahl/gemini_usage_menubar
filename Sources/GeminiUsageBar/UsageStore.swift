@@ -8,6 +8,7 @@ public final class UsageStore: ObservableObject {
     public static let refreshCooldown: TimeInterval = 60.0
     public static let expiredResetRetryCooldown: TimeInterval = 10.0
     public static let postResetRefreshBuffer: TimeInterval = 5.0
+    public static let maxExpiredResetAutoRetries: Int = 3
     
     @Published public var antigravityStatus: ProviderStatus = .unavailable(reason: "Loading...")
     @Published public var geminiStatus: ProviderStatus = .unavailable(reason: "Loading...")
@@ -22,9 +23,11 @@ public final class UsageStore: ObservableObject {
     private let fetchGemini: @Sendable () async -> ProviderStatus
     private let nowProvider: @Sendable () -> Date
     private let postResetBuffer: TimeInterval
+    private let expiredResetRetryDelay: TimeInterval
     
     private var refreshTask: Task<Void, Never>?
     private var resetRefreshTask: Task<Void, Never>?
+    private var expiredResetRetryCount: Int = 0
     private var wakeObserver: NSObjectProtocol?
     
     public convenience init() {
@@ -33,6 +36,7 @@ public final class UsageStore: ObservableObject {
             fetchGemini: { await GeminiUsageProvider.fetchUsage() },
             nowProvider: { Date() },
             postResetBuffer: Self.postResetRefreshBuffer,
+            expiredResetRetryDelay: Self.expiredResetRetryCooldown,
             autoStart: true
         )
     }
@@ -42,12 +46,14 @@ public final class UsageStore: ObservableObject {
         fetchGemini: @escaping @Sendable () async -> ProviderStatus,
         nowProvider: @escaping @Sendable () -> Date = { Date() },
         postResetBuffer: TimeInterval? = nil,
+        expiredResetRetryDelay: TimeInterval? = nil,
         autoStart: Bool = false
     ) {
         self.fetchAntigravity = fetchAntigravity
         self.fetchGemini = fetchGemini
         self.nowProvider = nowProvider
         self.postResetBuffer = postResetBuffer ?? Self.postResetRefreshBuffer
+        self.expiredResetRetryDelay = expiredResetRetryDelay ?? Self.expiredResetRetryCooldown
         if autoStart {
             checkLaunchAtLoginStatus()
             observeSystemWake()
@@ -86,7 +92,15 @@ public final class UsageStore: ObservableObject {
     }
     
     public func refresh(force: Bool = false) {
+        performRefresh(force: force, isAutoRetry: false)
+    }
+    
+    private func performRefresh(force: Bool, isAutoRetry: Bool) {
         guard shouldRefresh(force: force) else { return }
+        
+        if !isAutoRetry {
+            expiredResetRetryCount = 0
+        }
         
         isRefreshing = true
         isRefreshingAntigravity = true
@@ -154,14 +168,34 @@ public final class UsageStore: ObservableObject {
         resetRefreshTask = nil
         
         let now = nowProvider()
-        guard let nextReset = nextUpcomingResetTime(after: now) else { return }
-        let delay = max(0.05, nextReset.timeIntervalSince(now) + postResetBuffer)
-        let nanos = UInt64(min(delay, Double(UInt64.max / 1_000_000_000)) * 1_000_000_000)
+        let upcomingDelay = nextUpcomingResetTime(after: now)
+            .map { max(0.05, $0.timeIntervalSince(now) + postResetBuffer) }
         
+        // If a provider still returned an already-expired reset timestamp (e.g. stale cache
+        // right after rollover), schedule a bounded backoff retry instead of waiting for the
+        // next weekly reset.
+        if hasExpiredReset(at: now) {
+            if expiredResetRetryCount < Self.maxExpiredResetAutoRetries {
+                expiredResetRetryCount += 1
+                let backoff = expiredResetRetryDelay * Double(1 << (expiredResetRetryCount - 1))
+                let delay = min(backoff, upcomingDelay ?? backoff)
+                scheduleResetTask(after: max(0.05, delay), isAutoRetry: true)
+                return
+            }
+        } else {
+            expiredResetRetryCount = 0
+        }
+        
+        guard let delay = upcomingDelay else { return }
+        scheduleResetTask(after: delay, isAutoRetry: false)
+    }
+    
+    private func scheduleResetTask(after delay: TimeInterval, isAutoRetry: Bool) {
+        let nanos = UInt64(min(delay, Double(UInt64.max / 1_000_000_000)) * 1_000_000_000)
         resetRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: nanos)
             guard !Task.isCancelled, let self = self else { return }
-            self.refresh(force: true)
+            self.performRefresh(force: true, isAutoRetry: isAutoRetry)
         }
     }
     

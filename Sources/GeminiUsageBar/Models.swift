@@ -41,6 +41,12 @@ public struct QuotaBucket: Identifiable, Equatable {
         guard let resetTime = resetTime else { return false }
         return resetTime <= now
     }
+    
+    /// Returns the effective usage percentage at `now`. Once `resetTime` has elapsed,
+    /// the prior window has reset and should render as 0% instead of staying stuck full.
+    public func effectiveUsedPercent(at now: Date = Date()) -> Double {
+        isResetExpired(at: now) ? 0.0 : usedPercent
+    }
 }
 
 public struct QuotaGroup: Identifiable, Equatable {
@@ -76,9 +82,13 @@ public enum ProviderStatus: Equatable {
     case unavailable(reason: String)
     
     public var maxUsedPercent: Double? {
+        maxUsedPercent(at: Date())
+    }
+    
+    public func maxUsedPercent(at now: Date) -> Double? {
         switch self {
         case .loaded(_, _, let groups, _):
-            let values = groups.flatMap(\.buckets).map(\.usedPercent)
+            let values = groups.flatMap(\.buckets).map { $0.effectiveUsedPercent(at: now) }
             return values.max() ?? 0.0
         case .tokenFallback, .needsSignIn, .unavailable:
             return nil
@@ -88,6 +98,10 @@ public enum ProviderStatus: Equatable {
     /// Menu bar percentage for Antigravity, scoped to Gemini models (preferring the 5-hour bucket)
     /// so Claude quota usage and slow-moving weekly quotas do not dominate the indicator.
     public var antigravityMenuBarUsedPercent: Double? {
+        antigravityMenuBarUsedPercent(at: Date())
+    }
+    
+    public func antigravityMenuBarUsedPercent(at now: Date) -> Double? {
         switch self {
         case .loaded(_, _, let groups, _):
             let buckets = groups.flatMap(\.buckets)
@@ -99,9 +113,9 @@ public enum ProviderStatus: Equatable {
                 let text = "\($0.id) \($0.label)".lowercased()
                 return $0.id == "agy-gemini-pool-5h" || text.contains("5-hour") || text.contains("5h")
             }) {
-                return fiveHour.usedPercent
+                return fiveHour.effectiveUsedPercent(at: now)
             }
-            return geminiBuckets.map(\.usedPercent).max()
+            return geminiBuckets.map { $0.effectiveUsedPercent(at: now) }.max()
         case .tokenFallback, .needsSignIn, .unavailable:
             return nil
         }
@@ -109,6 +123,10 @@ public enum ProviderStatus: Equatable {
     
     /// Menu bar percentage for Gemini, preferring the 5-hour bucket over weekly.
     public var geminiMenuBarUsedPercent: Double? {
+        geminiMenuBarUsedPercent(at: Date())
+    }
+    
+    public func geminiMenuBarUsedPercent(at now: Date) -> Double? {
         switch self {
         case .loaded(_, _, let groups, _):
             let buckets = groups.flatMap(\.buckets)
@@ -117,9 +135,9 @@ public enum ProviderStatus: Equatable {
                 let text = "\($0.id) \($0.label)".lowercased()
                 return $0.id == "gemini-app-5h" || text.contains("5-hour") || text.contains("5h")
             }) {
-                return fiveHour.usedPercent
+                return fiveHour.effectiveUsedPercent(at: now)
             }
-            return buckets.map(\.usedPercent).max()
+            return buckets.map { $0.effectiveUsedPercent(at: now) }.max()
         case .tokenFallback, .needsSignIn, .unavailable:
             return nil
         }

@@ -242,8 +242,10 @@ public enum GeminiUsageProvider {
     }
     
     private static func shouldPrefer(_ candidate: QuotaBucket, over existing: QuotaBucket, now: Date) -> Bool {
-        if candidate.usedPercent != existing.usedPercent {
-            return candidate.usedPercent > existing.usedPercent
+        let candUsed = candidate.effectiveUsedPercent(at: now)
+        let existUsed = existing.effectiveUsedPercent(at: now)
+        if candUsed != existUsed {
+            return candUsed > existUsed
         }
         switch (candidate.resetTime, existing.resetTime) {
         case (.some(let candDate), nil):

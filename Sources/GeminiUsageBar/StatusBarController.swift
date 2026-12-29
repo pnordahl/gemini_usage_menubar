@@ -73,7 +73,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
     
     private func bindStore() {
-        Publishers.CombineLatest(store.$antigravityStatus, store.$geminiStatus)
+        Publishers.CombineLatest3(store.$antigravityStatus, store.$geminiStatus, store.$isRefreshing)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusBarItem()
@@ -84,8 +84,9 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     private func updateStatusBarItem() {
         guard let button = statusItem.button else { return }
         
-        let agyPercent = store.antigravityStatus.antigravityMenuBarUsedPercent
-        let geminiPercent = store.geminiStatus.geminiMenuBarUsedPercent
+        let now = Date()
+        let agyPercent = store.antigravityStatus.antigravityMenuBarUsedPercent(at: now)
+        let geminiPercent = store.geminiStatus.geminiMenuBarUsedPercent(at: now)
         
         let gaugeImage = MenuBarGaugeRenderer.renderGaugeIcon(
             agyPercent: agyPercent,
@@ -112,6 +113,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
                 popover.performClose(sender)
             } else {
                 store.refresh()
+                updateStatusBarItem()
                 popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
                 popover.contentViewController?.view.window?.makeKey()
             }

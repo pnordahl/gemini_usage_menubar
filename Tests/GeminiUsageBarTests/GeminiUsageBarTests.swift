@@ -766,3 +766,175 @@ private func makeDate(_ iso: String) -> Date {
     #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
     #expect(store.hasExpiredReset() == false)
 }
+
+@Test func expiredBucketEffectiveUsedPercentDropsToZero() async throws {
+    let now = makeDate("2026-12-29T11:56:07-07:00")
+    let expiredFiveHour = QuotaBucket(
+        id: "agy-gemini-pool-5h",
+        label: "Gemini (5-Hour)",
+        usedPercent: 88,
+        resetTime: now.addingTimeInterval(-60)
+    )
+    let activeWeekly = QuotaBucket(
+        id: "agy-gemini-pool-weekly",
+        label: "Gemini (Weekly)",
+        usedPercent: 51,
+        resetTime: now.addingTimeInterval(4 * 86400 + 18 * 3600)
+    )
+    let noReset = QuotaBucket(
+        id: "agy-claude-pool-5h",
+        label: "Claude (5-Hour)",
+        usedPercent: 25,
+        resetTime: nil
+    )
+
+    #expect(expiredFiveHour.effectiveUsedPercent(at: now) == 0)
+    #expect(expiredFiveHour.effectiveUsedPercent(at: now.addingTimeInterval(-120)) == 88)
+    #expect(activeWeekly.effectiveUsedPercent(at: now) == 51)
+    #expect(noReset.effectiveUsedPercent(at: now) == 25)
+
+    let agyStatus = ProviderStatus.loaded(
+        plan: "Pro",
+        account: nil,
+        groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [expiredFiveHour, activeWeekly])]
+    )
+    #expect(agyStatus.antigravityMenuBarUsedPercent(at: now) == 0)
+    #expect(agyStatus.maxUsedPercent(at: now) == 51)
+
+    let gemStatus = ProviderStatus.loaded(
+        plan: "PRO",
+        account: nil,
+        groups: [QuotaGroup(id: "gemini-app", title: "Usage Limits", buckets: [
+            QuotaBucket(id: "gemini-app-5h", label: "5-Hour", usedPercent: 100, resetTime: now.addingTimeInterval(-5)),
+            QuotaBucket(id: "gemini-app-weekly", label: "Weekly", usedPercent: 20, resetTime: now.addingTimeInterval(3 * 86400))
+        ])]
+    )
+    #expect(gemStatus.geminiMenuBarUsedPercent(at: now) == 0)
+    #expect(gemStatus.maxUsedPercent(at: now) == 20)
+}
+
+@Test func antigravityPrefersActiveBucketOverExpiredHighUsageBucket() async throws {
+    let now = makeDate("2026-12-29T11:56:00-07:00")
+    let candidates = [
+        QuotaBucket(id: "gem-5h-stale", label: "Gemini 5-hour", usedPercent: 88, resetTime: now.addingTimeInterval(-120)),
+        QuotaBucket(id: "gem-5h-fresh", label: "Gemini 5h", usedPercent: 0, resetTime: nil)
+    ]
+
+    let buckets = AntigravityUsageProvider.buildWindowedBuckets(
+        poolName: "Gemini",
+        poolId: "agy-gemini-pool",
+        candidates: candidates,
+        now: now
+    )
+
+    #expect(buckets.count == 1)
+    #expect(buckets[0].id == "agy-gemini-pool-5h")
+    #expect(buckets[0].usedPercent == 0)
+    #expect(buckets[0].resetTime == nil)
+}
+
+@Test func geminiCLIQuotaPrefersActiveBucketOverExpiredHighUsageBucket() async throws {
+    let now = makeDate("2026-12-29T18:56:00Z")
+    let json = """
+    {
+      "buckets": [
+        { "modelId": "gemini-2.5-pro", "remainingFraction": 0.12, "resetTime": "2026-12-29T18:55:00Z" },
+        { "modelId": "gemini-2.5-pro", "remainingFraction": 0.85, "resetTime": "2026-12-29T23:55:00Z" }
+      ]
+    }
+    """
+
+    let buckets = GeminiUsageProvider.parseUserQuotaBuckets(from: Data(json.utf8), now: now)
+    #expect(buckets?.count == 1)
+    #expect(abs((buckets?[0].usedPercent ?? -1) - 15.0) < 0.001)
+    #expect(buckets?[0].resetTime == makeDate("2026-12-29T23:55:00Z"))
+}
+
+@Test @MainActor func usageStoreAutoRetriesWhenFetchStillReturnsExpiredReset() async throws {
+    final class Counter: @unchecked Sendable {
+        var count = 0
+    }
+    let counter = Counter()
+
+    let store = UsageStore(
+        fetchAntigravity: {
+            counter.count += 1
+            if counter.count == 1 {
+                // Simulate backend returning stale pre-reset 88% snapshot on first fetch after reset.
+                return .loaded(
+                    plan: "Pro",
+                    account: nil,
+                    groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+                        QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 88, resetTime: Date().addingTimeInterval(-60)),
+                        QuotaBucket(id: "agy-gemini-pool-weekly", label: "Gemini (Weekly)", usedPercent: 51, resetTime: Date().addingTimeInterval(4 * 86400))
+                    ])]
+                )
+            }
+            return .loaded(
+                plan: "Pro",
+                account: nil,
+                groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+                    QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 0, resetTime: nil),
+                    QuotaBucket(id: "agy-gemini-pool-weekly", label: "Gemini (Weekly)", usedPercent: 51, resetTime: Date().addingTimeInterval(4 * 86400))
+                ])]
+            )
+        },
+        fetchGemini: { .unavailable(reason: "none") },
+        expiredResetRetryDelay: 0.05,
+        autoStart: false
+    )
+
+    store.refresh(force: true)
+    await store.waitForCurrentRefresh()
+
+    // Even before the retry completes, the menu bar percentage must already read 0% (not 88%).
+    #expect(counter.count == 1)
+    #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
+    #expect(store.hasExpiredReset() == true)
+
+    for _ in 0..<50 where counter.count < 2 || store.isRefreshing {
+        try? await Task.sleep(nanoseconds: 25_000_000)
+    }
+    await store.waitForCurrentRefresh()
+
+    #expect(counter.count == 2)
+    #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
+    #expect(store.hasExpiredReset() == false)
+}
+
+@Test @MainActor func usageStoreStopsAutoRetryingAfterMaxExpiredResetRetries() async throws {
+    final class Counter: @unchecked Sendable {
+        var count = 0
+    }
+    let counter = Counter()
+
+    let store = UsageStore(
+        fetchAntigravity: {
+            counter.count += 1
+            return .loaded(
+                plan: "Pro",
+                account: nil,
+                groups: [QuotaGroup(id: "agy-pools", title: "Quota Pools", buckets: [
+                    QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 88, resetTime: Date().addingTimeInterval(-60))
+                ])]
+            )
+        },
+        fetchGemini: { .unavailable(reason: "none") },
+        expiredResetRetryDelay: 0.03,
+        autoStart: false
+    )
+
+    store.refresh(force: true)
+    await store.waitForCurrentRefresh()
+
+    let expectedTotal = 1 + UsageStore.maxExpiredResetAutoRetries
+    for _ in 0..<80 where counter.count < expectedTotal || store.isRefreshing {
+        try? await Task.sleep(nanoseconds: 25_000_000)
+    }
+    await store.waitForCurrentRefresh()
+    // Give a brief extra window to ensure no additional retry fires past the cap.
+    try? await Task.sleep(nanoseconds: 150_000_000)
+
+    #expect(counter.count == expectedTotal)
+    #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
+}

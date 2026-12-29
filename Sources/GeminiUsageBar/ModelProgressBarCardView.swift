@@ -31,11 +31,18 @@ public struct ModelProgressBarCardView: View {
         }
     }
     
-    private var maxUsedPercent: Double {
-        buckets.map(\.usedPercent).max() ?? 0
+    private func maxUsedPercent(at now: Date) -> Double {
+        buckets.map { $0.effectiveUsedPercent(at: now) }.max() ?? 0
     }
     
     public var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            cardBody(at: context.date)
+        }
+    }
+    
+    @ViewBuilder
+    private func cardBody(at now: Date) -> some View {
         VStack(spacing: 8) {
             HStack(alignment: .center) {
                 HStack(spacing: 6) {
@@ -58,7 +65,7 @@ public struct ModelProgressBarCardView: View {
                 
                 Spacer()
                 
-                if maxUsedPercent >= 95 {
+                if maxUsedPercent(at: now) >= 95 {
                     Text("LIMIT REACHED")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundColor(.red)
@@ -73,7 +80,7 @@ public struct ModelProgressBarCardView: View {
             
             VStack(spacing: 7) {
                 ForEach(buckets) { bucket in
-                    metricRow(bucket: bucket)
+                    metricRow(bucket: bucket, at: now)
                 }
             }
         }
@@ -85,7 +92,10 @@ public struct ModelProgressBarCardView: View {
     }
     
     @ViewBuilder
-    private func metricRow(bucket: QuotaBucket) -> some View {
+    private func metricRow(bucket: QuotaBucket, at now: Date) -> some View {
+        let expired = bucket.isResetExpired(at: now)
+        let displayedPercent = bucket.effectiveUsedPercent(at: now)
+        
         VStack(spacing: 3) {
             HStack(spacing: 6) {
                 Text(bucket.label)
@@ -96,23 +106,21 @@ public struct ModelProgressBarCardView: View {
                 
                 Spacer()
                 
-                if bucket.resetTime != nil || bucket.resetLabel != nil {
-                    TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                        if isRefreshing && bucket.isResetExpired(at: context.date) {
-                            Text("Refreshing...")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundColor(.secondary)
-                        } else if let countdown = bucket.resetCountdownText(from: context.date) {
-                            Text(countdown)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundColor(.secondary)
-                        }
+                if expired {
+                    if isRefreshing {
+                        Text("Refreshing...")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(.secondary)
                     }
+                } else if let countdown = bucket.resetCountdownText(from: now) {
+                    Text(countdown)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.secondary)
                 }
                 
-                Text(String(format: "%.0f%% used", bucket.usedPercent))
+                Text(String(format: "%.0f%% used", displayedPercent))
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(bucket.usedPercent >= 90 ? .red : (bucket.usedPercent >= 75 ? .orange : .primary))
+                    .foregroundColor(displayedPercent >= 90 ? .red : (displayedPercent >= 75 ? .orange : .primary))
                     .frame(minWidth: 56, alignment: .trailing)
             }
             
@@ -123,14 +131,14 @@ public struct ModelProgressBarCardView: View {
                         .frame(height: 5.5)
                     
                     Capsule()
-                        .fill(barGradient(for: bucket.usedPercent))
+                        .fill(barGradient(for: displayedPercent))
                         .frame(
-                            width: bucket.usedPercent <= 0.1
+                            width: displayedPercent <= 0.1
                                 ? 0
-                                : max(5.5, geo.size.width * CGFloat(min(max(bucket.usedPercent / 100.0, 0.0), 1.0))),
+                                : max(5.5, geo.size.width * CGFloat(min(max(displayedPercent / 100.0, 0.0), 1.0))),
                             height: 5.5
                         )
-                        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: bucket.usedPercent)
+                        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: displayedPercent)
                 }
             }
             .frame(height: 5.5)
