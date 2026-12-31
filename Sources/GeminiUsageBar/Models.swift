@@ -75,6 +75,20 @@ public struct TokenUsageSummary: Equatable {
     }
 }
 
+public struct MenuBarQuotaMetrics: Equatable {
+    public let weeklyPercent: Double?
+    public let hourlyPercent: Double?
+    
+    public init(weeklyPercent: Double? = nil, hourlyPercent: Double? = nil) {
+        self.weeklyPercent = weeklyPercent
+        self.hourlyPercent = hourlyPercent
+    }
+    
+    public var isAvailable: Bool {
+        weeklyPercent != nil || hourlyPercent != nil
+    }
+}
+
 public enum ProviderStatus: Equatable {
     case loaded(plan: String?, account: String?, groups: [QuotaGroup], note: String? = nil)
     case tokenFallback(summary: TokenUsageSummary, note: String)
@@ -95,6 +109,41 @@ public enum ProviderStatus: Equatable {
         }
     }
     
+    /// Split menu bar quotas for Antigravity (scoped to Gemini pools so Claude does not dominate):
+    /// left half = Weekly, right half = 5-Hour.
+    public func antigravityMenuBarQuotas(at now: Date = Date()) -> MenuBarQuotaMetrics {
+        switch self {
+        case .loaded(_, _, let groups, _):
+            let buckets = groups.flatMap(\.buckets)
+            let geminiBuckets = buckets.filter { bucket in
+                bucket.id.hasPrefix("agy-gemini-pool") || bucket.label.lowercased().contains("gemini")
+            }
+            guard !geminiBuckets.isEmpty else { return MenuBarQuotaMetrics() }
+            
+            let fiveHour = geminiBuckets.first(where: {
+                let text = "\($0.id) \($0.label)".lowercased()
+                return $0.id == "agy-gemini-pool-5h" || text.contains("5-hour") || text.contains("5h")
+            })
+            let weekly = geminiBuckets.first(where: {
+                let text = "\($0.id) \($0.label)".lowercased()
+                return $0.id == "agy-gemini-pool-weekly" || text.contains("week") || text.contains("7-day") || text.contains("7d")
+            })
+            
+            if fiveHour != nil || weekly != nil {
+                return MenuBarQuotaMetrics(
+                    weeklyPercent: weekly?.effectiveUsedPercent(at: now),
+                    hourlyPercent: fiveHour?.effectiveUsedPercent(at: now)
+                )
+            }
+            return MenuBarQuotaMetrics(
+                weeklyPercent: nil,
+                hourlyPercent: geminiBuckets.map { $0.effectiveUsedPercent(at: now) }.max()
+            )
+        case .tokenFallback, .needsSignIn, .unavailable:
+            return MenuBarQuotaMetrics()
+        }
+    }
+    
     /// Menu bar percentage for Antigravity, scoped to Gemini models (preferring the 5-hour bucket)
     /// so Claude quota usage and slow-moving weekly quotas do not dominate the indicator.
     public var antigravityMenuBarUsedPercent: Double? {
@@ -102,22 +151,38 @@ public enum ProviderStatus: Equatable {
     }
     
     public func antigravityMenuBarUsedPercent(at now: Date) -> Double? {
+        let quotas = antigravityMenuBarQuotas(at: now)
+        return quotas.hourlyPercent ?? quotas.weeklyPercent
+    }
+    
+    /// Split menu bar quotas for Gemini: left half = Weekly, right half = 5-Hour.
+    public func geminiMenuBarQuotas(at now: Date = Date()) -> MenuBarQuotaMetrics {
         switch self {
         case .loaded(_, _, let groups, _):
             let buckets = groups.flatMap(\.buckets)
-            let geminiBuckets = buckets.filter { bucket in
-                bucket.id.hasPrefix("agy-gemini-pool") || bucket.label.lowercased().contains("gemini")
-            }
-            guard !geminiBuckets.isEmpty else { return nil }
-            if let fiveHour = geminiBuckets.first(where: {
+            guard !buckets.isEmpty else { return MenuBarQuotaMetrics() }
+            
+            let fiveHour = buckets.first(where: {
                 let text = "\($0.id) \($0.label)".lowercased()
-                return $0.id == "agy-gemini-pool-5h" || text.contains("5-hour") || text.contains("5h")
-            }) {
-                return fiveHour.effectiveUsedPercent(at: now)
+                return $0.id == "gemini-app-5h" || text.contains("5-hour") || text.contains("5h")
+            })
+            let weekly = buckets.first(where: {
+                let text = "\($0.id) \($0.label)".lowercased()
+                return $0.id == "gemini-app-weekly" || text.contains("week") || text.contains("7-day") || text.contains("7d")
+            })
+            
+            if fiveHour != nil || weekly != nil {
+                return MenuBarQuotaMetrics(
+                    weeklyPercent: weekly?.effectiveUsedPercent(at: now),
+                    hourlyPercent: fiveHour?.effectiveUsedPercent(at: now)
+                )
             }
-            return geminiBuckets.map { $0.effectiveUsedPercent(at: now) }.max()
+            return MenuBarQuotaMetrics(
+                weeklyPercent: nil,
+                hourlyPercent: buckets.map { $0.effectiveUsedPercent(at: now) }.max()
+            )
         case .tokenFallback, .needsSignIn, .unavailable:
-            return nil
+            return MenuBarQuotaMetrics()
         }
     }
     
@@ -131,13 +196,8 @@ public enum ProviderStatus: Equatable {
         case .loaded(_, _, let groups, _):
             let buckets = groups.flatMap(\.buckets)
             guard !buckets.isEmpty else { return 0.0 }
-            if let fiveHour = buckets.first(where: {
-                let text = "\($0.id) \($0.label)".lowercased()
-                return $0.id == "gemini-app-5h" || text.contains("5-hour") || text.contains("5h")
-            }) {
-                return fiveHour.effectiveUsedPercent(at: now)
-            }
-            return buckets.map { $0.effectiveUsedPercent(at: now) }.max()
+            let quotas = geminiMenuBarQuotas(at: now)
+            return quotas.hourlyPercent ?? quotas.weeklyPercent
         case .tokenFallback, .needsSignIn, .unavailable:
             return nil
         }

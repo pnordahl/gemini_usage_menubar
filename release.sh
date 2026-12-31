@@ -1,6 +1,6 @@
 #!/bin/bash -e
 
-VERSION="1.3.4"
+VERSION="1.4.4"
 ZIP="GeminiUsageBar-v${VERSION}-macos-arm64.zip"
 
 # 1. Bump version in UpdateChecker.swift and build.sh

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import GeminiUsageBar
@@ -937,4 +938,121 @@ private func makeDate(_ iso: String) -> Date {
 
     #expect(counter.count == expectedTotal)
     #expect(store.antigravityStatus.antigravityMenuBarUsedPercent == 0)
+}
+
+// MARK: - Split Weekly / Hourly Menu Bar Gauges & Notches
+
+@Test func antigravityMenuBarQuotasSplitsWeeklyAndFiveHourAndIgnoresClaude() async throws {
+    let now = makeDate("2026-12-31T10:00:00-07:00")
+    let group = QuotaGroup(
+        id: "agy-pools",
+        title: "Quota Pools",
+        buckets: [
+            QuotaBucket(id: "agy-gemini-pool-5h", label: "Gemini (5-Hour)", usedPercent: 25, resetTime: now.addingTimeInterval(3600)),
+            QuotaBucket(id: "agy-gemini-pool-weekly", label: "Gemini (Weekly)", usedPercent: 60, resetTime: now.addingTimeInterval(3 * 86400)),
+            QuotaBucket(id: "agy-claude-pool-5h", label: "Claude (5-Hour)", usedPercent: 95, resetTime: now.addingTimeInterval(3600)),
+            QuotaBucket(id: "agy-claude-pool-weekly", label: "Claude (Weekly)", usedPercent: 90, resetTime: now.addingTimeInterval(3 * 86400))
+        ]
+    )
+    let status = ProviderStatus.loaded(plan: "Pro", account: nil, groups: [group])
+    let quotas = status.antigravityMenuBarQuotas(at: now)
+    #expect(quotas.weeklyPercent == 60)
+    #expect(quotas.hourlyPercent == 25)
+
+    // Once the 5-hour reset passes, only the hourly (right) half drops to 0 while weekly (left) remains 60.
+    let afterFiveHourReset = status.antigravityMenuBarQuotas(at: now.addingTimeInterval(3700))
+    #expect(afterFiveHourReset.weeklyPercent == 60)
+    #expect(afterFiveHourReset.hourlyPercent == 0)
+}
+
+@Test func geminiMenuBarQuotasSplitsWeeklyAndFiveHour() async throws {
+    let now = makeDate("2026-12-31T10:00:00-07:00")
+    let webStatus = ProviderStatus.loaded(
+        plan: "PRO",
+        account: nil,
+        groups: [QuotaGroup(id: "gemini-app", title: "Usage Limits", buckets: [
+            QuotaBucket(id: "gemini-app-5h", label: "5-Hour", usedPercent: 35, resetTime: now.addingTimeInterval(7200)),
+            QuotaBucket(id: "gemini-app-weekly", label: "Weekly", usedPercent: 72, resetTime: now.addingTimeInterval(4 * 86400))
+        ])]
+    )
+    let webQuotas = webStatus.geminiMenuBarQuotas(at: now)
+    #expect(webQuotas.weeklyPercent == 72)
+    #expect(webQuotas.hourlyPercent == 35)
+
+    // CLI OAuth per-model fallback (no weekly/5h labels) maps to the right half.
+    let cliStatus = ProviderStatus.loaded(
+        plan: "Standard",
+        account: nil,
+        groups: [QuotaGroup(id: "gemini-cli-models", title: "Model Quotas", buckets: [
+            QuotaBucket(id: "gemini-2.5-pro", label: "gemini-2.5-pro", usedPercent: 42, resetTime: now.addingTimeInterval(3600))
+        ])]
+    )
+    let cliQuotas = cliStatus.geminiMenuBarQuotas(at: now)
+    #expect(cliQuotas.weeklyPercent == nil)
+    #expect(cliQuotas.hourlyPercent == 42)
+}
+
+@Test @MainActor func menuBarGaugeRendererDrawsSplitHalvesWithTopAndBottomNotches() async throws {
+    func rasterizeAlpha(_ image: NSImage, scale: Int = 2) -> (width: Int, height: Int, alphaAt: (Double, Double) -> Double) {
+        let pxW = Int(image.size.width) * scale
+        let pxH = Int(image.size.height) * scale
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        rep.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(origin: .zero, size: image.size), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        return (pxW, pxH, { ptX, ptY in
+            // NSBitmapImageRep pixel y=0 is top; AppKit point y=0 is bottom.
+            let x = min(max(Int((ptX * Double(scale)).rounded()), 0), pxW - 1)
+            let y = min(max(Int(((Double(image.size.height) - ptY) * Double(scale)).rounded()), 0), pxH - 1)
+            return Double(rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+        })
+    }
+
+    // Antigravity ring center: (10, 10), radius: 7.1
+    // Gemini ring center:      (32, 10), radius: 7.1
+    let fullImage = MenuBarGaugeRenderer.renderGaugeIcon(
+        antigravity: MenuBarQuotaMetrics(weeklyPercent: 100, hourlyPercent: 0),
+        gemini: MenuBarQuotaMetrics(weeklyPercent: 0, hourlyPercent: 100)
+    )
+    let full = rasterizeAlpha(fullImage)
+
+    // 1. Top (12 o'clock) and bottom (6 o'clock) notches must be clear (alpha == 0) on both gauges even at 100%.
+    #expect(full.alphaAt(10.0, 17.1) < 0.05) // Antigravity top notch
+    #expect(full.alphaAt(10.0, 2.9) < 0.05)  // Antigravity bottom notch
+    #expect(full.alphaAt(32.0, 17.1) < 0.05) // Gemini top notch
+    #expect(full.alphaAt(32.0, 2.9) < 0.05)  // Gemini bottom notch
+
+    // 2. Antigravity has weekly=100 (left filled) and hourly=0 (right track-only).
+    #expect(full.alphaAt(10.0 - 7.1, 10.0) > 0.7) // Antigravity 9 o'clock (weekly)
+    #expect(full.alphaAt(10.0 + 7.1, 10.0) < 0.4) // Antigravity 3 o'clock (hourly)
+
+    // 3. Gemini has weekly=0 (left track-only) and hourly=100 (right filled).
+    #expect(full.alphaAt(32.0 - 7.1, 10.0) < 0.4) // Gemini 9 o'clock (weekly)
+    #expect(full.alphaAt(32.0 + 7.1, 10.0) > 0.7) // Gemini 3 o'clock (hourly)
+
+    // 4. Verify bottom-to-top fill direction at 50%: lower quadrant filled, upper quadrant track-only.
+    let halfImage = MenuBarGaugeRenderer.renderGaugeIcon(
+        antigravity: MenuBarQuotaMetrics(weeklyPercent: 50, hourlyPercent: 50),
+        gemini: MenuBarQuotaMetrics(weeklyPercent: 50, hourlyPercent: 50)
+    )
+    let half = rasterizeAlpha(halfImage)
+    let diag = 7.1 * cos(Double.pi / 4.0) // 45° offset
+    #expect(half.alphaAt(10.0 - diag, 10.0 - diag) > 0.7) // Lower-left filled
+    #expect(half.alphaAt(10.0 - diag, 10.0 + diag) < 0.4) // Upper-left track-only
+    #expect(half.alphaAt(10.0 + diag, 10.0 - diag) > 0.7) // Lower-right filled
+    #expect(half.alphaAt(10.0 + diag, 10.0 + diag) < 0.4) // Upper-right track-only
 }

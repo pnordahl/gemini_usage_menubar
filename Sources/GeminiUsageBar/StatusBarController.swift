@@ -85,12 +85,12 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         
         let now = Date()
-        let agyPercent = store.antigravityStatus.antigravityMenuBarUsedPercent(at: now)
-        let geminiPercent = store.geminiStatus.geminiMenuBarUsedPercent(at: now)
+        let agyQuotas = store.antigravityStatus.antigravityMenuBarQuotas(at: now)
+        let geminiQuotas = store.geminiStatus.geminiMenuBarQuotas(at: now)
         
         let gaugeImage = MenuBarGaugeRenderer.renderGaugeIcon(
-            agyPercent: agyPercent,
-            geminiPercent: geminiPercent
+            antigravity: agyQuotas,
+            gemini: geminiQuotas
         )
         
         button.image = gaugeImage
